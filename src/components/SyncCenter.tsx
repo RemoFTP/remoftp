@@ -9,6 +9,7 @@ import {
   FolderPlus,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   Square,
   X,
@@ -48,6 +49,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   const conn = activeSiteId ? connections[activeSiteId] : undefined;
 
   const [filter, setFilter] = useState(initialFilter);
+  const [searchQuery, setSearchQuery] = useState('');
   const [mode, setMode] = useState<SyncMode>(initialMode ?? 'push');
   const [policy, setPolicy] = useState<ConflictPolicy>(site?.defaultConflictPolicy ?? 'newer');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -59,19 +61,59 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   const itemKey = (item: SyncItem) =>
     item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath;
 
+  const filterCounts = useMemo(() => {
+    const items = scan?.items ?? [];
+    const c = {
+      all: items.length,
+      committed: 0,
+      modified: 0,
+      new: 0,
+      'remote-modified': 0,
+      'remote-new': 0,
+      remote: 0,
+      conflict: 0,
+      deleted: 0,
+      sensitive: 0,
+    };
+    for (const i of items) {
+      if (i.status === 'committed-unsynced') c.committed++;
+      if (i.status === 'local-modified') c.modified++;
+      if (i.status === 'local-new') c.new++;
+      if (i.status === 'remote-modified') {
+        c['remote-modified']++;
+        c.remote++;
+      }
+      if (i.status === 'remote-new') {
+        c['remote-new']++;
+        c.remote++;
+      }
+      if (i.status === 'conflict') c.conflict++;
+      if (i.status === 'local-deleted' || i.status === 'remote-deleted') c.deleted++;
+      if (i.sensitive) c.sensitive++;
+    }
+    return c;
+  }, [scan]);
+
   const filteredItems = useMemo(() => {
     const items = scan?.items ?? [];
+    const q = searchQuery.trim().toLowerCase();
     return items.filter((i) => {
+      if (q && !i.relativePath.toLowerCase().includes(q) && !(i.pairLabel ?? '').toLowerCase().includes(q)) {
+        return false;
+      }
       if (filter === 'all') return true;
       if (filter === 'committed') return i.status === 'committed-unsynced';
       if (filter === 'modified') return i.status === 'local-modified';
       if (filter === 'new') return i.status === 'local-new';
+      if (filter === 'remote-modified') return i.status === 'remote-modified';
+      if (filter === 'remote-new') return i.status === 'remote-new';
       if (filter === 'remote') return i.status === 'remote-new' || i.status === 'remote-modified';
       if (filter === 'conflict') return i.status === 'conflict';
       if (filter === 'deleted') return i.status === 'local-deleted' || i.status === 'remote-deleted';
+      if (filter === 'sensitive') return Boolean(i.sensitive);
       return true;
     });
-  }, [scan, filter]);
+  }, [scan, filter, searchQuery]);
 
   const groupedByPairAndFolder = useMemo(() => {
     const map = new Map<string, SyncItem[]>();
@@ -209,14 +251,16 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
     }
   };
 
-  const filters: Array<{ key: string; label: string }> = [
+  const filters: Array<{ key: keyof typeof filterCounts; label: string }> = [
     { key: 'all', label: t.sync.filters.all },
     { key: 'committed', label: t.sync.filters.committed },
-    { key: 'modified', label: t.sync.filters.modified },
-    { key: 'new', label: t.sync.filters.new },
-    { key: 'remote', label: t.sync.filters.remote },
+    { key: 'modified', label: isFa ? 'جدیدتر در کامپیوتر' : 'Newer on PC' },
+    { key: 'new', label: isFa ? 'فقط در کامپیوتر' : 'Only on PC' },
+    { key: 'remote-modified', label: isFa ? 'جدیدتر در هاست' : 'Newer on Host' },
+    { key: 'remote-new', label: isFa ? 'فقط در هاست' : 'Only on Host' },
     { key: 'conflict', label: t.sync.filters.conflict },
     { key: 'deleted', label: t.sync.filters.deleted },
+    { key: 'sensitive', label: isFa ? 'محافظت‌شده' : 'Shielded' },
   ];
 
   return (
@@ -297,29 +341,59 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
         )}
       </div>
 
-      {/* Filter pills & selection toggles */}
+      {/* Filter pills, search & selection toggles */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          {filters.map((f) => (
-            <button
-              key={f.key}
-              onClick={() => setFilter(f.key)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                filter === f.key
-                  ? 'bg-indigo-500 text-white shadow-sm'
-                  : 'border border-transparent hover:bg-white/5'
-              }`}
-              style={filter === f.key ? undefined : { color: 'var(--text-secondary)' }}
-            >
-              {f.label}
-            </button>
-          ))}
+          {filters
+            .filter((f) => f.key === 'all' || filterCounts[f.key] > 0 || filter === f.key)
+            .map((f) => {
+              const active = filter === f.key;
+              return (
+                <button
+                  key={f.key}
+                  onClick={() => setFilter(f.key)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    active
+                      ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                      : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                  style={active ? undefined : { color: 'var(--text-secondary)' }}
+                >
+                  <span>{f.label}</span>
+                  <span
+                    className={`tabular-nums rounded-full px-1.5 py-px text-[10px] font-bold ${
+                      active ? 'bg-white/25 text-white' : 'bg-black/10 dark:bg-white/10'
+                    }`}
+                  >
+                    {filterCounts[f.key]}
+                  </span>
+                </button>
+              );
+            })}
         </div>
 
-        <div className="flex items-center gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div
+            className="flex h-7 items-center gap-1.5 rounded-lg border px-2"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <Search className="h-3 w-3 opacity-55" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={isFa ? 'جستجو در فایل‌ها…' : 'Search files…'}
+              className="w-36 bg-transparent text-xs outline-none sm:w-44"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {searchQuery && (
+              <button onClick={() => setSearchQuery('')} className="opacity-60 hover:opacity-100">
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
           <button
             onClick={() => setSelected(new Set(filteredItems.map(itemKey)))}
-            className="text-indigo-400 hover:underline"
+            className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
           >
             {t.sync.selectAll}
           </button>

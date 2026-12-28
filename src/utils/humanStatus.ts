@@ -19,7 +19,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'در گیت کامیت شده ولی هنوز روی هاست ارسال نشده است.'
           : 'Committed in Git, waiting to be uploaded to host.',
-        pillClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+        pillClass: 'bg-violet-500/15 text-violet-700 border-violet-500/30 dark:text-violet-300',
         dotClass: 'bg-violet-400',
       };
     case 'local-modified':
@@ -28,7 +28,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? `روی کامپیوتر شما ویرایش شده (${relTime}) و با هاست فرق دارد.`
           : `Edited on your computer (${relTime}) — differs from host.`,
-        pillClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        pillClass: 'bg-amber-500/15 text-amber-700 border-amber-500/30 dark:text-amber-300',
         dotClass: 'bg-amber-400',
       };
     case 'local-new':
@@ -37,7 +37,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'این فایل در کامپیوتر شما هست ولی هنوز روی هاست ساخته نشده.'
           : 'Exists on your computer only — not on the host yet.',
-        pillClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        pillClass: 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
         dotClass: 'bg-emerald-400',
       };
     case 'remote-modified':
@@ -46,7 +46,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? `نسخه هاست جدیدتر از کامپیوتر شماست (${relTime}).`
           : `The version on the host is newer (${relTime}).`,
-        pillClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        pillClass: 'bg-sky-500/15 text-sky-700 border-sky-500/30 dark:text-sky-300',
         dotClass: 'bg-sky-400',
       };
     case 'remote-new':
@@ -55,7 +55,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'این فایل روی هاست وجود دارد ولی در کامپیوتر شما نیست.'
           : 'Exists only on the host — missing locally.',
-        pillClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+        pillClass: 'bg-cyan-500/15 text-cyan-700 border-cyan-500/30 dark:text-cyan-300',
         dotClass: 'bg-cyan-400',
       };
     case 'conflict':
@@ -64,7 +64,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'هم روی کامپیوتر و هم روی هاست تغییر کرده — قبل از سینک مقایسه کنید.'
           : 'Edited on both sides — compare before overwriting.',
-        pillClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+        pillClass: 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:text-rose-300',
         dotClass: 'bg-rose-400',
       };
     case 'local-deleted':
@@ -73,7 +73,7 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'از کامپیوتر شما پاک شده ولی هنوز روی هاست باقی مانده.'
           : 'Removed locally but still exists on the host.',
-        pillClass: 'bg-slate-500/20 text-slate-300 border-slate-500/30',
+        pillClass: 'bg-slate-500/20 text-slate-700 border-slate-500/30 dark:text-slate-300',
         dotClass: 'bg-slate-400',
       };
     case 'remote-deleted':
@@ -82,14 +82,14 @@ export function getHumanItemMeta(item: SyncItem, lang: Language): HumanItemMeta 
         sentence: isFa
           ? 'از هاست پاک شده ولی در کامپیوتر شما هست.'
           : 'Removed on the host but still exists locally.',
-        pillClass: 'bg-slate-500/20 text-slate-300 border-slate-500/30',
+        pillClass: 'bg-slate-500/20 text-slate-700 border-slate-500/30 dark:text-slate-300',
         dotClass: 'bg-slate-400',
       };
     default:
       return {
         badge: isFa ? 'همگام' : 'In sync',
         sentence: isFa ? 'هر دو نسخه کاملاً یکی هستند.' : 'Both copies match.',
-        pillClass: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
+        pillClass: 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400',
         dotClass: 'bg-emerald-400',
       };
   }

@@ -57,8 +57,8 @@ export function ActivityDock() {
       }}
     >
       {/* Slim Header Bar */}
-      <div className="flex h-9 items-center justify-between px-3 text-xs">
-        <div className="flex items-center gap-1">
+      <div className="flex h-10 items-center justify-between px-3 text-xs">
+        <div className="flex items-center gap-1.5">
           {(
             [
               { id: 'queue', label: `${t.dock.queue} (${activeJobs.length})` },
@@ -70,10 +70,10 @@ export function ActivityDock() {
             <button
               key={tab.id}
               onClick={() => setDock(true, tab.id)}
-              className={`flex h-6 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition ${
+              className={`flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
                 dockOpen && dockTab === tab.id
-                  ? 'bg-indigo-500/20 text-indigo-300'
-                  : 'hover:bg-white/5'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'hover:bg-[var(--bg-hover)]'
               }`}
               style={dockOpen && dockTab === tab.id ? undefined : { color: 'var(--text-secondary)' }}
             >

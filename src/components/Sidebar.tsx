@@ -59,7 +59,7 @@ export function Sidebar() {
           <button
             onClick={() => setImportModalOpen(true)}
             title={t.sidebar.importFz}
-            className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-white/10"
+            className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: 'var(--text-secondary)' }}
           >
             <FileUp className="h-3.5 w-3.5" />
@@ -67,7 +67,7 @@ export function Sidebar() {
           <button
             onClick={() => openSiteModal(null)}
             title={t.sidebar.addHost}
-            className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-500/15 text-indigo-400 transition-colors hover:bg-indigo-500/25"
+            className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-500/15 text-indigo-600 transition-colors hover:bg-indigo-500/25 dark:text-indigo-400"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -128,7 +128,7 @@ export function Sidebar() {
                       className={`group flex w-full flex-col rounded-xl border px-2.5 py-2 text-start transition-all ${
                         isActive
                           ? 'border-indigo-500/40 bg-indigo-500/12 shadow-sm'
-                          : 'border-transparent hover:bg-white/5'
+                          : 'border-transparent hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -145,15 +145,15 @@ export function Sidebar() {
                           <span className="truncate text-xs font-semibold">{site.name}</span>
                         </div>
                         {site.folderPairs?.length === 0 ? (
-                          <span className="shrink-0 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-medium text-cyan-300">
+                          <span className="shrink-0 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-800 dark:text-cyan-300">
                             {prefs.language === 'fa' ? 'انتخاب پوشه' : 'Pick folders'}
                           </span>
                         ) : changedCount > 0 ? (
                           <span
                             className={`tabular-nums shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
                               committedCount > 0
-                                ? 'bg-violet-500/20 text-violet-300'
-                                : 'bg-amber-500/20 text-amber-300'
+                                ? 'bg-violet-500/20 text-violet-800 dark:text-violet-300'
+                                : 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
                             }`}
                           >
                             {changedCount}

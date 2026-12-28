@@ -55,7 +55,7 @@ export function TitleBar() {
       <div className="flex items-center gap-2.5">
         <button
           onClick={toggleSidebar}
-          className="no-drag flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-white/10"
+          className="no-drag flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
           aria-label="Toggle sidebar"
         >
@@ -122,7 +122,7 @@ export function TitleBar() {
         <button
           onClick={() => setSecurityModalOpen(true)}
           title={t.titlebar.securityCenter}
-          className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-emerald-400 transition-colors hover:bg-emerald-500/10"
+          className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/12 dark:text-emerald-400"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           <span className="hidden md:inline">{t.titlebar.securityCenter}</span>
@@ -131,7 +131,7 @@ export function TitleBar() {
         <button
           onClick={() => void toggleLanguage()}
           title="Switch language"
-          className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10"
+          className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
         >
           <Languages className="h-3.5 w-3.5" />
@@ -141,7 +141,7 @@ export function TitleBar() {
         <button
           onClick={() => void toggleTheme()}
           title={t.titlebar.toggleTheme}
-          className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-white/10"
+          className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
         >
           {prefs.theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
@@ -151,7 +151,7 @@ export function TitleBar() {
 
         <button
           onClick={() => void window.remoAPI.window.minimize()}
-          className="flex h-7 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/10"
+          className="flex h-7 w-8 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
           aria-label="Minimize"
         >
@@ -159,7 +159,7 @@ export function TitleBar() {
         </button>
         <button
           onClick={async () => setMaximized(await window.remoAPI.window.maximize())}
-          className="flex h-7 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/10"
+          className="flex h-7 w-8 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-secondary)' }}
           aria-label={maximized ? 'Restore' : 'Maximize'}
         >

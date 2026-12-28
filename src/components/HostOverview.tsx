@@ -1,35 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownToLine,
-  ArrowLeftRight,
   ArrowUpFromLine,
-  CheckCircle2,
-  CheckSquare,
-  ChevronDown,
-  ChevronRight,
-  Cloud,
-  Edit3,
-  FileDiff,
+  ChevronsDownUp,
+  ChevronsUpDown,
   FileUp,
   FolderPlus,
   GitCommitHorizontal,
-  Laptop,
-  ListChecks,
   Plug,
   PlugZap,
   Plus,
   RefreshCw,
   Settings2,
-  ShieldAlert,
   ShieldCheck,
-  Square,
-  Trash2,
 } from 'lucide-react';
 import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { FolderPair, SyncItem, SyncMode } from '../types/api';
-import { formatBytes } from '../utils/format';
-import { getHumanItemMeta } from '../utils/humanStatus';
+import { FolderPairCard } from './FolderPairCard';
 import { FolderPairModal } from './FolderPairModal';
 
 interface Props {
@@ -62,8 +49,18 @@ export function HostOverview({ onJumpToSync }: Props) {
   const [editingPair, setEditingPair] = useState<FolderPair | null>(null);
   const [expandedPairs, setExpandedPairs] = useState<Set<string>>(new Set());
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
+  const autoExpandedSiteRef = useRef<string | null>(null);
 
   const site = sites.find((s) => s.id === activeSiteId);
+  const singlePairId = site?.folderPairs?.length === 1 ? site.folderPairs[0].id : null;
+  const siteChangedCount = site ? scans[site.id]?.counts.totalChanged ?? 0 : 0;
+
+  useEffect(() => {
+    if (!site || !singlePairId || siteChangedCount === 0) return;
+    if (autoExpandedSiteRef.current === `${site.id}:${singlePairId}`) return;
+    autoExpandedSiteRef.current = `${site.id}:${singlePairId}`;
+    setExpandedPairs((prev) => new Set(prev).add(singlePairId));
+  }, [site, singlePairId, siteChangedCount]);
 
   if (!site) {
     return (
@@ -127,6 +124,21 @@ export function HostOverview({ onJumpToSync }: Props) {
       return next;
     });
   };
+
+  const updateSelection = (keys: string[], select: boolean) => {
+    setSelectedItems((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) {
+        if (select) next.add(k);
+        else next.delete(k);
+      }
+      return next;
+    });
+  };
+
+  const expandAllPairs = () => setExpandedPairs(new Set(pairs.map((p) => p.id)));
+  const collapseAllPairs = () => setExpandedPairs(new Set());
+  const allExpanded = pairs.length > 0 && pairs.every((p) => expandedPairs.has(p.id));
 
   const handleSavePair = async (pair: FolderPair) => {
     const exists = pairs.some((p) => p.id === pair.id);
@@ -210,6 +222,56 @@ export function HostOverview({ onJumpToSync }: Props) {
     );
   };
 
+  const transferBatch = async (items: SyncItem[], direction: 'upload' | 'download') => {
+    const filtered = direction === 'upload' ? items.filter((i) => !i.sensitive) : items;
+    if (filtered.length === 0) {
+      pushToast('info', isFa ? 'فایل مجازی برای انتقال وجود ندارد.' : 'No eligible files to transfer.');
+      return;
+    }
+    if (!conn?.connected) await connectSite(site.id);
+    if (direction === 'upload' && site.environment === 'prod') {
+      const pairIds = Array.from(new Set(filtered.map((i) => i.pairId).filter((v): v is string => Boolean(v))));
+      requestProdGuard(
+        {
+          siteId: site.id,
+          mode: 'push',
+          policy: site.defaultConflictPolicy,
+          pairIds: pairIds.length > 0 ? pairIds : undefined,
+          selectedPaths: filtered.map((i) => (i.pairId ? `${i.pairId}:${i.relativePath}` : i.relativePath)),
+        },
+        `${site.name} · ${filtered.length} ${isFa ? 'فایل انتخابی' : 'selected file(s)'}`,
+      );
+      return;
+    }
+    try {
+      await window.remoAPI.queue.enqueue(
+        filtered.map((item) => ({
+          siteId: site.id,
+          pairId: item.pairId,
+          pairLabel: item.pairLabel,
+          direction,
+          relativePath: item.relativePath,
+        })),
+      );
+      setDock(true, 'queue');
+      setSelectedItems((prev) => {
+        const next = new Set(prev);
+        for (const item of filtered) {
+          next.delete(item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath);
+        }
+        return next;
+      });
+      pushToast(
+        'success',
+        isFa
+          ? `${filtered.length} فایل برای ${direction === 'upload' ? 'آپلود' : 'دریافت'} در صف قرار گرفت.`
+          : `Queued ${filtered.length} file(s) to ${direction}.`,
+      );
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleMarkDeployed = async () => {
     if (!scan?.git.headCommit) return;
     await window.remoAPI.sync.markDeployed(site.id, scan.git.headCommit);
@@ -232,8 +294,8 @@ export function HostOverview({ onJumpToSync }: Props) {
               <span
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                   conn?.connected
-                    ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                    : 'border-slate-500/30 bg-slate-500/15 text-slate-300'
+                    ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                    : 'border-slate-500/30 bg-slate-500/15 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 {conn?.connected
@@ -241,7 +303,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                   : isFa ? '○ آفلاین' : '○ Offline'}
               </span>
               {site.environment === 'prod' && (
-                <span className="rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-300">
+                <span className="rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-800 dark:text-rose-300">
                   {isFa ? 'سایت اصلی (PROD)' : 'PRODUCTION'}
                 </span>
               )}
@@ -255,7 +317,7 @@ export function HostOverview({ onJumpToSync }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => openSiteModal(site)}
-              className="flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition hover:bg-white/5"
+              className="flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition hover:bg-[var(--bg-hover)]"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
               <Settings2 className="h-3.5 w-3.5" />
@@ -344,19 +406,38 @@ export function HostOverview({ onJumpToSync }: Props) {
                         : `${pairs.length} folder pair(s) ready to scan`}
                 </span>
                 {!conn?.connected && (
-                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-medium text-amber-300">
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
                     {isFa ? 'آفلاین (فقط تغییرات لوکال و گیت)' : 'Offline (local & Git only)'}
                   </span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {pairs.length > 1 && (
+                  <button
+                    onClick={allExpanded ? collapseAllPairs : expandAllPairs}
+                    className="flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium hover:bg-[var(--bg-hover)]"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {allExpanded ? (
+                      <>
+                        <ChevronsDownUp className="h-3.5 w-3.5" />
+                        {isFa ? 'بستن همه' : 'Collapse All'}
+                      </>
+                    ) : (
+                      <>
+                        <ChevronsUpDown className="h-3.5 w-3.5" />
+                        {isFa ? 'باز کردن همه' : 'Expand All'}
+                      </>
+                    )}
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setEditingPair(null);
                     setPairModalOpen(true);
                   }}
-                  className="flex h-8 items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20"
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300"
                 >
                   <FolderPlus className="h-3.5 w-3.5" />
                   {isFa ? 'افزودن پوشه جدید' : 'Add Folder Pair'}
@@ -364,7 +445,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                 <button
                   onClick={() => void scanSite(site.id, Boolean(conn?.connected))}
                   disabled={isScanning}
-                  className="flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5 disabled:opacity-60"
+                  className="flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-60"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
@@ -386,15 +467,15 @@ export function HostOverview({ onJumpToSync }: Props) {
 
             {/* Optional Git helper pill if repo is detected */}
             {scan?.git.isRepo && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-500/25 bg-violet-500/8 px-4 py-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-violet-200">
-                  <GitCommitHorizontal className="h-4 w-4 text-violet-400" />
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-500/25 bg-violet-500/10 px-4 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-violet-800 dark:text-violet-200">
+                  <GitCommitHorizontal className="h-4 w-4 text-violet-500 dark:text-violet-400" />
                   <span>
                     {isFa ? 'گیت فعال است' : 'Git active'}:{' '}
-                    <span className="font-mono-code text-violet-300">{scan.git.branch}</span>
+                    <span className="font-mono-code font-semibold text-violet-900 dark:text-violet-300">{scan.git.branch}</span>
                   </span>
                   {scan.counts.committedUnsynced > 0 && (
-                    <span className="rounded-full bg-violet-500/25 px-2 py-0.5 text-[11px] font-bold text-violet-200">
+                    <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[11px] font-bold text-violet-800 dark:text-violet-200">
                       {scan.counts.committedUnsynced}{' '}
                       {isFa ? 'فایل کامیت‌شده هنوز روی هاست نیست' : 'committed file(s) not deployed'}
                     </span>
@@ -404,7 +485,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                   {scan.counts.committedUnsynced > 0 && (
                     <button
                       onClick={() => void runSync('committed')}
-                      className="rounded-lg bg-violet-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-violet-400"
+                      className="rounded-lg bg-violet-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-violet-500"
                     >
                       {isFa ? 'ارسال فقط کامیت‌شده‌ها' : 'Deploy Committed Only'}
                     </button>
@@ -412,7 +493,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                   {scan.git.headCommit && (
                     <button
                       onClick={() => void handleMarkDeployed()}
-                      className="rounded-lg border border-violet-400/30 px-2.5 py-1 text-[11px] text-violet-200 hover:bg-violet-500/20"
+                      className="rounded-lg border border-violet-500/35 px-2.5 py-1 text-[11px] font-medium text-violet-800 hover:bg-violet-500/15 dark:text-violet-200"
                     >
                       {isFa ? 'ثبت این نسخه به‌عنوان آپلودشده' : 'Mark Current as Deployed'}
                     </button>
@@ -421,323 +502,43 @@ export function HostOverview({ onJumpToSync }: Props) {
               </div>
             )}
 
-            {/* HERO: Crystal-Clear Folder Pair Cards (click to expand files!) */}
+            {/* HERO: Crystal-Clear Folder Pair Cards (click to expand & filter!) */}
             <section className="space-y-3">
-              {pairs.map((pair) => {
-                const summary = scan?.pairSummaries?.find((ps) => ps.pairId === pair.id);
-                const pairItems = (scan?.items ?? []).filter((i) => i.pairId === pair.id);
-                const isExpanded = expandedPairs.has(pair.id);
-                const changed = summary?.totalChanged ?? pairItems.length;
-                const selectedInPair = pairItems.filter((i) =>
-                  selectedItems.has(`${pair.id}:${i.relativePath}`),
-                );
-
-                return (
-                  <div
-                    key={pair.id}
-                    className={`card-elevated overflow-hidden rounded-2xl transition-all ${
-                      !pair.enabled ? 'opacity-55' : ''
-                    }`}
-                  >
-                    {/* Card Header */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-                      <button
-                        onClick={() => toggleExpand(pair.id)}
-                        className="flex min-w-0 flex-1 items-start gap-3 text-start"
-                      >
-                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300">
-                          {isExpanded ? (
-                            <ChevronDown className="h-4 w-4" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold">{pair.label}</span>
-                            {summary?.error ? (
-                              <span className="rounded-full border border-rose-500/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
-                                {summary.error}
-                              </span>
-                            ) : !summary?.scanned ? (
-                              <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-[11px] text-slate-300">
-                                {isFa ? 'هنوز اسکن نشده' : 'Not scanned yet'}
-                              </span>
-                            ) : changed === 0 ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-                                <CheckCircle2 className="h-3 w-3" />
-                                {isFa ? 'همه‌چیز همگام است' : 'Everything is synced'}
-                              </span>
-                            ) : (
-                              <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
-                                {isFa
-                                  ? `${changed} فایل تغییر کرده — برای دیدن کلیک کن`
-                                  : `${changed} file(s) changed — click to review`}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Clear visual mapping line */}
-                          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            <span className="inline-flex min-w-0 items-center gap-1 rounded-md px-2 py-0.5" style={{ background: 'var(--bg-surface-2)' }}>
-                              <Laptop className="h-3 w-3 shrink-0 text-indigo-400" />
-                              <span className="font-mono-code truncate max-w-[260px]" title={pair.localPath}>
-                                {pair.localPath}
-                              </span>
-                            </span>
-                            <ArrowLeftRight className="h-3 w-3 shrink-0 opacity-60" />
-                            <span className="inline-flex min-w-0 items-center gap-1 rounded-md px-2 py-0.5" style={{ background: 'var(--bg-surface-2)' }}>
-                              <Cloud className="h-3 w-3 shrink-0 text-cyan-400" />
-                              <span className="font-mono-code truncate max-w-[220px]" title={pair.remotePath}>
-                                {pair.remotePath}
-                              </span>
-                            </span>
-                          </div>
-
-                          {/* Plain-language breakdown pills */}
-                          {summary?.scanned && changed > 0 && (
-                            <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-semibold">
-                              {summary.committedUnsynced > 0 && (
-                                <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-300">
-                                  {summary.committedUnsynced} {isFa ? 'کامیت شده' : 'committed'}
-                                </span>
-                              )}
-                              {summary.localModified > 0 && (
-                                <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-300">
-                                  {summary.localModified} {isFa ? 'ویرایش‌شده در کامپیوتر' : 'changed locally'}
-                                </span>
-                              )}
-                              {summary.localNew > 0 && (
-                                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
-                                  {summary.localNew} {isFa ? 'فایل جدید' : 'new files'}
-                                </span>
-                              )}
-                              {summary.remoteChanged > 0 && (
-                                <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-sky-300">
-                                  {summary.remoteChanged} {isFa ? 'جدیدتر روی هاست' : 'newer on host'}
-                                </span>
-                              )}
-                              {summary.conflicts > 0 && (
-                                <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-rose-300">
-                                  {summary.conflicts} {isFa ? 'تداخل دوطرفه' : 'conflicts'}
-                                </span>
-                              )}
-                              {summary.sensitiveBlocked > 0 && (
-                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-emerald-400">
-                                  <ShieldAlert className="h-2.5 w-2.5" />
-                                  {summary.sensitiveBlocked} {isFa ? 'محافظت‌شده (.env/کلید)' : 'protected'}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-
-                      {/* One-click per-folder actions */}
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        <button
-                          onClick={() => void scanSite(site.id, Boolean(conn?.connected), [pair.id])}
-                          disabled={isScanning}
-                          title={isFa ? 'اسکن فقط این پوشه' : 'Scan only this folder'}
-                          className="flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium hover:bg-white/5"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        >
-                          <RefreshCw className={`h-3 w-3 ${isScanning ? 'animate-spin' : ''}`} />
-                          {isFa ? 'اسکن' : 'Scan'}
-                        </button>
-                        {summary && summary.remoteChanged > 0 && (
-                          <button
-                            onClick={() => void runSync('pull', [pair.id])}
-                            className="flex h-8 items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
-                          >
-                            <ArrowDownToLine className="h-3 w-3" />
-                            {isFa ? 'دریافت از هاست' : 'Pull'}
-                          </button>
-                        )}
-                        <button
-                          onClick={() => void runSync('push', [pair.id])}
-                          disabled={summary?.scanned && changed === 0}
-                          className="flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-3 text-[11px] font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
-                        >
-                          <ArrowUpFromLine className="h-3.5 w-3.5" />
-                          {isFa ? 'سینک فقط این پوشه' : 'Sync This Folder'}
-                        </button>
-                        <button
-                          onClick={() => void handleTogglePairEnabled(pair)}
-                          title={pair.enabled ? (isFa ? 'موقتاً غیرفعال کن' : 'Disable pair') : (isFa ? 'فعال کن' : 'Enable pair')}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border text-[10px] hover:bg-white/5"
-                          style={{ borderColor: 'var(--border-subtle)', color: pair.enabled ? '#34d399' : 'var(--text-muted)' }}
-                        >
-                          {pair.enabled ? '●' : '○'}
-                        </button>
-                        <button
-                          onClick={() => {
-                            setEditingPair(pair);
-                            setPairModalOpen(true);
-                          }}
-                          title={isFa ? 'ویرایش این جفت' : 'Edit pair'}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => void handleDeletePair(pair)}
-                          title={isFa ? 'حذف این جفت' : 'Delete pair'}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-400/75 hover:bg-rose-500/15 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Expanded Inline File List */}
-                    {isExpanded && (
-                      <div className="border-t" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface-2)' }}>
-                        {pairItems.length === 0 ? (
-                          <div className="px-5 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                            {summary?.scanned
-                              ? isFa
-                                ? 'هیچ تغییری در این پوشه وجود ندارد — همه‌چیز با هاست هماهنگ است.'
-                                : 'No differences found in this folder.'
-                              : isFa
-                                ? 'روی دکمه «اسکن» بزن تا فایل‌های تغییرکرده این پوشه نمایش داده شوند.'
-                                : 'Click "Scan" to check changes inside this folder.'}
-                          </div>
-                        ) : (
-                          <>
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  onClick={() =>
-                                    setSelectedItems((prev) => {
-                                      const next = new Set(prev);
-                                      const allChecked = pairItems.every((i) => next.has(`${pair.id}:${i.relativePath}`));
-                                      for (const i of pairItems) {
-                                        const k = `${pair.id}:${i.relativePath}`;
-                                        if (allChecked) next.delete(k);
-                                        else next.add(k);
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  className="text-indigo-400 hover:underline"
-                                >
-                                  {isFa ? 'انتخاب / لغو همه' : 'Toggle All'}
-                                </button>
-                                <button
-                                  onClick={() => onJumpToSync('all')}
-                                  className="inline-flex items-center gap-1 hover:underline"
-                                  style={{ color: 'var(--text-secondary)' }}
-                                >
-                                  <ListChecks className="h-3 w-3" />
-                                  {isFa ? 'مشاهده با فیلترها و Dry Run' : 'Open advanced sync view'}
-                                </button>
-                              </div>
-                              {selectedInPair.length > 0 && (
-                                <button
-                                  onClick={() =>
-                                    void runSync(
-                                      'push',
-                                      [pair.id],
-                                      selectedInPair.map((i) => `${pair.id}:${i.relativePath}`),
-                                    )
-                                  }
-                                  className="rounded-lg bg-indigo-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-400"
-                                >
-                                  {isFa
-                                    ? `سینک انتخاب‌شده‌ها (${selectedInPair.length})`
-                                    : `Sync Selected (${selectedInPair.length})`}
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="max-h-80 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                              {pairItems.map((item) => {
-                                const key = `${pair.id}:${item.relativePath}`;
-                                const checked = selectedItems.has(key);
-                                const meta = getHumanItemMeta(item, prefs.language);
-                                const isRemoteSide =
-                                  item.status === 'remote-new' || item.status === 'remote-modified';
-                                return (
-                                  <div
-                                    key={key}
-                                    className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition hover:bg-white/5 ${
-                                      checked ? 'bg-indigo-500/10' : ''
-                                    }`}
-                                  >
-                                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                                      <button onClick={() => toggleSelectItem(key)} className="mt-0.5 shrink-0 text-indigo-400">
-                                        {checked ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 opacity-45" />}
-                                      </button>
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <span className="font-mono-code truncate font-semibold">{item.relativePath}</span>
-                                          <span className={`shrink-0 rounded-full border px-2 py-px text-[10px] font-semibold ${meta.pillClass}`}>
-                                            {meta.badge}
-                                          </span>
-                                          {item.sensitive && (
-                                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-px text-[10px] font-semibold text-emerald-300">
-                                              <ShieldAlert className="h-2.5 w-2.5" />
-                                              {isFa ? 'محافظت‌شده' : 'Shielded'}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                          {meta.sentence}
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                    <div className="flex shrink-0 items-center gap-2">
-                                      <span className="tabular-nums hidden text-[10px] sm:inline" style={{ color: 'var(--text-muted)' }}>
-                                        {formatBytes(isRemoteSide ? item.remoteSize : item.localSize)}
-                                      </span>
-                                      <button
-                                        onClick={() =>
-                                          void openDiff(site.id, item.relativePath, conn?.connected ? 'remote' : 'git', pair.id)
-                                        }
-                                        className="flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium hover:border-cyan-400/50 hover:text-cyan-300"
-                                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                                      >
-                                        <FileDiff className="h-3 w-3" />
-                                        {isFa ? 'مقایسه' : 'Diff'}
-                                      </button>
-                                      <button
-                                        disabled={item.sensitive && !isRemoteSide}
-                                        onClick={() =>
-                                          void transferSingleFile(item, isRemoteSide ? 'download' : 'upload')
-                                        }
-                                        className={`flex h-7 items-center gap-1 rounded-lg px-2.5 text-[10px] font-semibold transition disabled:opacity-35 ${
-                                          isRemoteSide
-                                            ? 'bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                                            : 'bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30'
-                                        }`}
-                                      >
-                                        {isRemoteSide ? (
-                                          <>
-                                            <ArrowDownToLine className="h-3 w-3" />
-                                            {isFa ? 'دریافت' : 'Pull'}
-                                          </>
-                                        ) : (
-                                          <>
-                                            <ArrowUpFromLine className="h-3 w-3" />
-                                            {isFa ? 'آپلود' : 'Push'}
-                                          </>
-                                        )}
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {pairs.map((pair) => (
+                <FolderPairCard
+                  key={pair.id}
+                  pair={pair}
+                  summary={scan?.pairSummaries?.find((ps) => ps.pairId === pair.id)}
+                  pairItems={(scan?.items ?? []).filter((i) => i.pairId === pair.id)}
+                  language={prefs.language}
+                  isConnected={Boolean(conn?.connected)}
+                  isScanning={isScanning}
+                  isExpanded={expandedPairs.has(pair.id)}
+                  selectedItems={selectedItems}
+                  onToggleExpand={toggleExpand}
+                  onExpandWithFilter={(id) =>
+                    setExpandedPairs((prev) => new Set(prev).add(id))
+                  }
+                  onToggleSelectItem={toggleSelectItem}
+                  onUpdateSelection={updateSelection}
+                  onScanPair={(id) => void scanSite(site.id, Boolean(conn?.connected), [id])}
+                  onRunSync={(mode, pairIds, specificPaths) =>
+                    void runSync(mode, pairIds, specificPaths)
+                  }
+                  onTransferSingleFile={(item, dir) => void transferSingleFile(item, dir)}
+                  onTransferBatch={(items, dir) => void transferBatch(items, dir)}
+                  onOpenDiff={(relativePath, pairId) =>
+                    void openDiff(site.id, relativePath, conn?.connected ? 'remote' : 'git', pairId)
+                  }
+                  onJumpToSync={onJumpToSync}
+                  onToggleEnabled={(p) => void handleTogglePairEnabled(p)}
+                  onEdit={(p) => {
+                    setEditingPair(p);
+                    setPairModalOpen(true);
+                  }}
+                  onDelete={(p) => void handleDeletePair(p)}
+                />
+              ))}
             </section>
           </>
         )}
