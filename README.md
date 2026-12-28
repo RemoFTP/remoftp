@@ -17,17 +17,21 @@
 [![Security: Zero-Plaintext DPAPI](https://img.shields.io/badge/Vault-Windows%20DPAPI-10b981?style=flat-square)](SECURITY.md)
 [![Telemetry: Zero](https://img.shields.io/badge/Telemetry-Zero-0ea5e9?style=flat-square)](SECURITY.md)
 [![UI: EN / فارسی](https://img.shields.io/badge/UI-English%20LTR%20%2B%20%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20RTL-8b5cf6?style=flat-square)](README.fa.md)
-[![Build & Test](https://img.shields.io/badge/Tests-25%20Passing-10b981?style=flat-square)](.github/workflows/release.yml)
+[![Build & Test](https://github.com/RemoFTP/remoftp/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/RemoFTP/remoftp/actions/workflows/release.yml)
 
 </div>
 
 ---
 
-**RemoFTP** is an ultra-modern, open-source (**MIT**), security-first, Git-aware **FTP / FTPS / SFTP** desktop client for **Windows** — built as a cleaner, safer, smarter alternative to FileZilla and WinSCP, with **zero plaintext passwords**, **folder-pair smart sync**, **1-click Undo rollback snapshots**, **dual-pane explorer**, **Live Edit**, and **zero telemetry**.
+## Download for Windows 10 and 11 · 1.1.0 · x64
 
-> **Why RemoFTP?** Legacy FTP clients store passwords in base64 XML, lack Git awareness, force blind full-root uploads, and leave zero safety net when overwriting production files. RemoFTP fixes every single one of those flaws by architecture.
+**[Installer](https://github.com/RemoFTP/remoftp/releases/download/v1.1.0/RemoFTP-1.1.0-setup-x64.exe)** · [Portable](https://github.com/RemoFTP/remoftp/releases/download/v1.1.0/RemoFTP-1.1.0-portable-x64.exe) · [SHA-256](https://github.com/RemoFTP/remoftp/releases/download/v1.1.0/SHA256SUMS.txt) · [Release notes](https://github.com/RemoFTP/remoftp/releases/tag/v1.1.0)
 
----
+Compare local folders with Git and your server. Preview changes, review conflicts and transfer selected files over SFTP, FTPS or FTP. Switch between English and Persian without restarting.
+
+1. Add a host or import a FileZilla profile.
+2. Pair a local folder with its remote destination and scan.
+3. Open **Sync & Git**, select files and preview the transfer. Mirror can delete extra files on the server.
 
 ## Screenshots (Captured from RemoFTP App)
 
@@ -63,31 +67,12 @@
 ### Transfer Queue, Atomic Downloads & Undo Rollback
 - Priority queue (uploads small code files before large media assets) with live SVG speed sparkline, pause/resume/retry, and **per-site single-channel serialization** for FTP/FTPS (prevents control-socket corruption).
 - **Atomic downloads** write to a random `.part` sibling file before renaming so interrupted transfers never corrupt local files.
-- Automatic **backup snapshots** before overwrite or remote delete (including exact folder-pair `remotePath`) for **1-click rollback**.
+- With backups enabled, queued overwrites and remote deletions attempt to save the previous file up to 5 MiB. Keep a separate backup for important data.
 
 ### FileZilla Migration, Command Palette & Bilingual UX
 - **XXE-Safe FileZilla Importer** reads `sitemanager.xml`, preserves folder groups, strips DTD/ENTITY blocks, and immediately encrypts passwords into Windows DPAPI.
 - **Command Palette (`Ctrl+K`)**, live file watcher with Windows toast notifications, System Tray support.
 - Native **English (LTR)** + **فارسی (RTL)** UI with **Vazirmatn** font, **Obsidian Dark** and **Porcelain Light** themes (paths, hashes, and diffs always stay crisp `LTR` monospace).
-
----
-
-## RemoFTP vs. Legacy FTP Clients
-
-| Capability | RemoFTP | FileZilla | WinSCP |
-| --- | :---: | :---: | :---: |
-| Zero-Plaintext OS Vault (Windows DPAPI) | ✅ Enforced (refuses plaintext) | ⚠️ Base64 by default | ⚠️ Optional master password |
-| Git-Aware Deployment (`lastDeployedCommit`) | ✅ Built-in | ❌ | ❌ |
-| Folder-Pair Scoped Smart Sync | ✅ Built-in | ❌ | ⚠️ Manual sync |
-| 1-Click Remote Undo Snapshots | ✅ Automatic | ❌ | ❌ |
-| Built-in Remote & Git Text Diff | ✅ Built-in | ❌ | ❌ |
-| TLS / SSH SHA-256 Pinning + MITM Alert | ✅ TOFU + TOCTOU check | ⚠️ Basic prompt | ✅ |
-| Sensitive File Shield (`.env`, `*.key`, `.npmrc`) | ✅ On by default | ❌ | ❌ |
-| PROD Confirmation Guard (UI + IPC) | ✅ Dual-layer | ❌ | ❌ |
-| Bilingual EN (LTR) + فارسی (RTL) | ✅ First-class | Partial | Partial |
-| Open-Source License & Zero Telemetry | ✅ MIT · Zero | GPLv2 · Bundled ads* | GPLv3 |
-
-<sub>*Official Windows FileZilla installer bundles optional third-party offers unless downloaded via separate ad-free build.</sub>
 
 ---
 
@@ -98,7 +83,7 @@ RemoFTP is engineered so **zero plaintext credentials ever touch disk** and ever
 - **DPAPI Credential Vault** — `safeStorage` encryption bound to your Windows user; refuses writes if OS encryption is unavailable; backs up corrupt files instead of wiping.
 - **Hardened Electron Sandbox** — `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, strict HTTP-header & build-time CSP (`connect-src 'self'`, `form-action 'none'`), all browser permissions denied, navigation locked to bundled `index.html`.
 - **Symlink & Path Traversal Guards** — `realpathSync` containment checks, NTFS Alternate Data Stream (`:`) blocking, Windows reserved device name blocking (`CON`, `NUL`, `COM*`, `LPT*`).
-- **Transport Hardening** — FTPS `TLSv1.2+` with CR/LF credential rejection and post-connect TOCTOU certificate fingerprint re-check; SFTP SHA-256 host key pinning and 256 KB key-read cap; credential-exfiltration guard on Test Connection.
+- **Transport Hardening** — FTPS `TLSv1.2+` with CR/LF credential rejection and certificate fingerprint verification before login; SFTP SHA-256 host key pinning and 256 KB key-read cap; credential-exfiltration guard on Test Connection.
 - **Untrusted Git Hardening** — `execFile('git', args)` with no shell, `-c core.fsmonitor=false -c core.hooksPath= -c protocol.ext.allow=never`, and `GIT_TERMINAL_PROMPT=0`.
 - **Hardened Master Lock & Auto-Lock** — `scrypt` (`N=32768, r=8, p=1`), brute-force exponential lockout after 3 failures, configurable idle Auto-Lock (`1–60 min`).
 - **Redacted Logging & Export** — Scrubs `PASS`, `ACCT`, `Authorization`, `Cookie`, `Bearer`, URIs, and private key blocks in console, audit log, and JSON export.
@@ -112,7 +97,7 @@ Read the full specification in [SECURITY.md](SECURITY.md).
 ```bash
 git clone https://github.com/remoftp/remoftp.git
 cd remoftp
-npm install
+npm ci
 npm run typecheck
 npm test
 npm run dev
@@ -125,13 +110,13 @@ npm run dist:win
 ```
 
 Artifacts are generated in `release/`:
-- `RemoFTP-1.0.0-setup-x64.exe` (NSIS installer)
-- `RemoFTP-1.0.0-portable-x64.exe` (portable executable)
+- `RemoFTP-1.1.0-setup-x64.exe` (NSIS installer)
+- `RemoFTP-1.1.0-portable-x64.exe` (portable executable)
 
-Automated GitHub Releases with **SHA-256 checksums** (`SHA256SUMS.txt`) are built via [.github/workflows/release.yml](.github/workflows/release.yml) on every `v*` tag. Verify downloads in PowerShell:
+Automated GitHub Releases with **SHA-256 checksums** (`SHA256SUMS.txt`) are built via [.github/workflows/release.yml](https://github.com/RemoFTP/remoftp/actions/workflows/release.yml) on every `v*` tag. Verify downloads in PowerShell:
 
 ```powershell
-Get-FileHash .\RemoFTP-1.0.0-setup-x64.exe -Algorithm SHA256
+Get-FileHash .\RemoFTP-1.1.0-setup-x64.exe -Algorithm SHA256
 ```
 
 ---
