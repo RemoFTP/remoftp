@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
@@ -6,6 +7,7 @@ import {
   nativeImage,
   Notification,
   safeStorage,
+  session,
   Tray,
 } from 'electron';
 import { registerIpcHandlers } from './ipc/registerHandlers';
@@ -23,7 +25,8 @@ import type { TrustPromptRequest } from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
-const pendingTrustPrompts = new Map<string, (accepted: boolean) => void>();
+const pendingTrustPrompts = new Map<string, { resolve: (accepted: boolean) => void; timer: NodeJS.Timeout }>();
+const MAX_PENDING_TRUST_PROMPTS = 16;
 
 // Single instance lock prevents duplicate watchers & vault race conditions
 const gotLock = app.requestSingleInstanceLock();
@@ -73,13 +76,15 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  // Strict security: block all unexpected navigation and external popups
+  // Strict security: allow navigation ONLY to the bundled index.html (or Vite dev server in dev)
+  const appIndexUrl = pathToFileURL(path.join(__dirname, '..', 'dist', 'index.html')).href.toLowerCase();
   win.webContents.on('will-navigate', (event, url) => {
     const devUrl = process.env.VITE_DEV_SERVER_URL;
     if (devUrl && url.startsWith(devUrl)) return;
-    if (url.startsWith('file://')) return;
+    if (url.toLowerCase().split('#')[0].split('?')[0] === appIndexUrl) return;
     event.preventDefault();
   });
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   win.once('ready-to-show', () => win.show());
@@ -134,6 +139,26 @@ function buildTray(configStore: ConfigStore): void {
 
 app.whenReady().then(() => {
   app.setAppUserModelId('io.remoftp.desktop');
+
+  // Deny all browser permissions (camera, microphone, geolocation, notifications-from-web, etc.)
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  // Enforce strict CSP at HTTP header level (prod has zero localhost allowances)
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const cspHeader = devUrl
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none';"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none';";
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [cspHeader],
+        'X-Content-Type-Options': ['nosniff'],
+      },
+    });
+  });
+
   const userDataDir = app.getPath('userData');
 
   const configStore = new ConfigStore(userDataDir);
@@ -146,20 +171,23 @@ app.whenReady().then(() => {
   const queue = new TransferQueue(configStore, pool, snapshots, auditLog);
   const watcher = new WatcherService();
   const liveEdit = new LiveEditService(configStore, pool);
+  liveEdit.cleanupTempRoot();
 
   // Wire TLS / SSH host key verification prompt to renderer modal
   trustStore.setPromptHandler((prompt: TrustPromptRequest) => {
+    if (pendingTrustPrompts.size >= MAX_PENDING_TRUST_PROMPTS) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
-      pendingTrustPrompts.set(prompt.requestId, resolve);
-      send('event:trustPrompt', prompt);
-      // Auto-reject after 2 minutes if unanswered
-      setTimeout(() => {
-        const fn = pendingTrustPrompts.get(prompt.requestId);
-        if (fn) {
+      const timer = setTimeout(() => {
+        const entry = pendingTrustPrompts.get(prompt.requestId);
+        if (entry) {
           pendingTrustPrompts.delete(prompt.requestId);
-          fn(false);
+          entry.resolve(false);
         }
       }, 120000);
+      pendingTrustPrompts.set(prompt.requestId, { resolve, timer });
+      send('event:trustPrompt', prompt);
     });
   });
 
@@ -208,10 +236,11 @@ app.whenReady().then(() => {
     snapshots,
     liveEdit,
     resolveTrustPrompt: (requestId, accepted) => {
-      const fn = pendingTrustPrompts.get(requestId);
-      if (fn) {
+      const entry = pendingTrustPrompts.get(requestId);
+      if (entry) {
+        clearTimeout(entry.timer);
         pendingTrustPrompts.delete(requestId);
-        fn(accepted);
+        entry.resolve(accepted);
       }
     },
     updateTrayMenu: () => {
@@ -242,6 +271,11 @@ app.whenReady().then(() => {
   });
 
   app.on('before-quit', async () => {
+    for (const [id, entry] of pendingTrustPrompts.entries()) {
+      clearTimeout(entry.timer);
+      pendingTrustPrompts.delete(id);
+      entry.resolve(false);
+    }
     watcher.closeAll();
     liveEdit.closeAll();
     queue.stop();

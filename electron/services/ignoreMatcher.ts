@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const MAX_IGNORE_BYTES = 512 * 1024;
+const MAX_PATTERN_LENGTH = 200;
+const MAX_PATTERNS = 500;
+
 const DEFAULT_HARD_IGNORES = [
   '.git',
   '.git/**',
@@ -14,20 +18,26 @@ const DEFAULT_HARD_IGNORES = [
 const SENSITIVE_PATTERNS = [
   /^\.env(\..+)?$/i,
   /(^|\/)\.env(\..+)?$/i,
-  /\.(pem|key|p12|pfx|ppk|kdbx)$/i,
+  /\.(pem|key|p12|pfx|ppk|kdbx|jks|keystore|ovpn|tfstate)$/i,
+  /(^|\/)terraform\.tfstate(\..+)?$/i,
   /(^|\/)id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
   /(^|\/)\.ssh(\/|$)/i,
   /(^|\/)\.aws(\/|$)/i,
+  /(^|\/)\.npmrc$/i,
+  /(^|\/)\.pypirc$/i,
+  /(^|\/)\.netrc$/i,
+  /(^|\/)\.htpasswd$/i,
   /(^|\/)credentials\.json$/i,
+  /(^|\/)service[-_]account[^/]*\.json$/i,
   /(^|\/)secrets?\.(json|ya?ml|toml|env)$/i,
 ];
 
 function globToRegex(rawPattern: string): RegExp | null {
   let pattern = rawPattern.trim().replace(/\\/g, '/');
-  if (!pattern || pattern.startsWith('#')) return null;
+  if (!pattern || pattern.startsWith('#') || pattern.length > MAX_PATTERN_LENGTH) return null;
 
   const isNegated = pattern.startsWith('!');
-  if (isNegated) return null; // Negation handled separately if needed
+  if (isNegated) return null;
 
   const dirOnly = pattern.endsWith('/');
   if (dirOnly) pattern = pattern.slice(0, -1);
@@ -35,13 +45,16 @@ function globToRegex(rawPattern: string): RegExp | null {
   const rooted = pattern.startsWith('/');
   if (rooted) pattern = pattern.slice(1);
 
+  // Collapse repeated wildcards to prevent catastrophic ReDoS backtracking
+  pattern = pattern.replace(/\*{3,}/g, '**').replace(/(\*\*\/)+/g, '**/');
+
   let regex = '';
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
         if (pattern[i + 2] === '/') {
-          regex += '(?:.*/)?';
+          regex += '(?:[^/]+/)*';
           i += 2;
         } else {
           regex += '.*';
@@ -78,15 +91,23 @@ export class IgnoreMatcher {
 
   constructor(patterns: string[], protectSensitive = true) {
     this.protectSensitive = protectSensitive;
+    let count = 0;
     for (const raw of patterns) {
+      if (count >= MAX_PATTERNS) break;
       const trimmed = raw.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       if (trimmed.startsWith('!')) {
         const re = globToRegex(trimmed.slice(1));
-        if (re) this.negated.push(re);
+        if (re) {
+          this.negated.push(re);
+          count++;
+        }
       } else {
         const re = globToRegex(trimmed);
-        if (re) this.positive.push(re);
+        if (re) {
+          this.positive.push(re);
+          count++;
+        }
       }
     }
   }
@@ -100,10 +121,11 @@ export class IgnoreMatcher {
     const loadFile = (filename: string) => {
       try {
         const p = path.join(localRoot, filename);
-        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-          const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/);
-          patterns.push(...lines);
-        }
+        if (!fs.existsSync(p)) return;
+        const stat = fs.lstatSync(p);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_IGNORE_BYTES) return;
+        const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/);
+        patterns.push(...lines);
       } catch {
         // Ignore unreadable ignore file
       }
@@ -128,7 +150,6 @@ export class IgnoreMatcher {
   }
 
   isSensitive(relativePath: string): boolean {
-    if (!this.protectSensitive) return false;
-    return isSensitivePath(relativePath);
+    return this.protectSensitive && isSensitivePath(relativePath);
   }
 }

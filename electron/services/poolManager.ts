@@ -12,6 +12,7 @@ import { SftpAdapter } from './sftpAdapter';
 export class PoolManager {
   private readonly clients = new Map<string, IRemoteClient>();
   private readonly statuses = new Map<string, ConnectionStatus>();
+  private readonly siteLocks = new Map<string, Promise<void>>();
   private readonly consoleBuffer: ConsoleLogEntry[] = [];
   private onConsole?: (entry: ConsoleLogEntry) => void;
   private onStatus?: (status: ConnectionStatus) => void;
@@ -50,10 +51,42 @@ export class PoolManager {
     return siteId ? this.consoleBuffer.filter((e) => e.siteId === siteId) : [...this.consoleBuffer];
   }
 
-  private getCredentials(site: SiteConfig, override?: RemoteCredentials): RemoteCredentials {
+  /**
+   * Serializes operations on single-channel protocols (FTP/FTPS via basic-ftp)
+   * so concurrent queue/diff/explorer calls cannot corrupt the control socket.
+   */
+  async runWithClient<T>(siteId: string, fn: (client: IRemoteClient) => Promise<T>): Promise<T> {
+    const site = this.configStore.getSite(siteId);
+    if (!site) throw new Error('Site not found');
+    const client = this.getConnectedClient(siteId);
+    if (!client) throw new Error('Not connected');
+    if (site.protocol === 'sftp') {
+      return fn(client);
+    }
+    const prev = this.siteLocks.get(siteId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((res) => {
+      release = res;
+    });
+    const chained = prev.then(() => next);
+    this.siteLocks.set(siteId, chained);
+    await prev;
+    try {
+      const fresh = this.getConnectedClient(siteId);
+      if (!fresh) throw new Error('Not connected');
+      return await fn(fresh);
+    } finally {
+      release();
+      if (this.siteLocks.get(siteId) === chained) {
+        this.siteLocks.delete(siteId);
+      }
+    }
+  }
+
+  private getCredentials(site: SiteConfig, override?: RemoteCredentials, allowVault = true): RemoteCredentials {
     return {
-      password: override?.password ?? this.vault.getSecret(`site:${site.id}:password`),
-      passphrase: override?.passphrase ?? this.vault.getSecret(`site:${site.id}:passphrase`),
+      password: override?.password ?? (allowVault ? this.vault.getSecret(`site:${site.id}:password`) : undefined),
+      passphrase: override?.passphrase ?? (allowVault ? this.vault.getSecret(`site:${site.id}:passphrase`) : undefined),
     };
   }
 
@@ -133,7 +166,16 @@ export class PoolManager {
     const adapter = this.createAdapter(site);
     const start = Date.now();
     try {
-      const resolvedCreds = this.getCredentials(site, creds);
+      // Prevent credential exfiltration if user edits host/port/protocol/username before clicking Test
+      const existing = site.id && site.id !== 'temp_test' ? this.configStore.getSite(site.id) : undefined;
+      const targetMatchesSaved = Boolean(
+        existing &&
+          existing.host.toLowerCase() === site.host.toLowerCase() &&
+          existing.port === site.port &&
+          existing.protocol === site.protocol &&
+          existing.username === site.username,
+      );
+      const resolvedCreds = this.getCredentials(site, creds, targetMatchesSaved);
       const res = await adapter.connect(site, resolvedCreds);
       await adapter.list(site.remoteRoot);
       const latencyMs = Date.now() - start;

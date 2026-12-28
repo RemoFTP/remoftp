@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AuditLog } from '../security/auditLog';
-import { joinRemotePath, resolveSafeLocalPath } from '../security/validator';
+import { joinRemotePath, resolveContainedRealPath } from '../security/validator';
 import type { TransferJob, TransferTelemetry } from '../types';
 import type { ConfigStore } from './configStore';
 import type { PoolManager } from './poolManager';
@@ -97,7 +97,10 @@ export class TransferQueue {
       const baseLocal = pair ? pair.localPath : site.localRoot;
       const baseRemote = pair ? pair.remotePath : site.remoteRoot;
       const targetRel = item.targetRelativePath ?? item.relativePath;
-      const localPath = resolveSafeLocalPath(baseLocal, item.direction === 'download' ? targetRel : item.relativePath);
+      const localPath = resolveContainedRealPath(
+        baseLocal,
+        item.direction === 'download' ? targetRel : item.relativePath,
+      );
       const remotePath = joinRemotePath(baseRemote, targetRel);
       let totalBytes = item.totalBytes ?? 0;
       if (item.direction === 'upload' && totalBytes === 0 && fs.existsSync(localPath)) {
@@ -193,8 +196,23 @@ export class TransferQueue {
     const maxConcurrent = Math.min(8, Math.max(1, prefs.maxConcurrentTransfers || 3));
 
     while (this.activeCount < maxConcurrent) {
+      const activeFtpSites = new Set(
+        this.jobs
+          .filter((j) => j.status === 'running')
+          .filter((j) => {
+            const s = this.configStore.getSite(j.siteId);
+            return s && s.protocol !== 'sftp';
+          })
+          .map((j) => j.siteId),
+      );
       const next = this.jobs
-        .filter((j) => j.status === 'queued')
+        .filter((j) => {
+          if (j.status !== 'queued') return false;
+          const s = this.configStore.getSite(j.siteId);
+          // basic-ftp shares one control channel per site; serialize FTP/FTPS jobs per site
+          if (s && s.protocol !== 'sftp' && activeFtpSites.has(j.siteId)) return false;
+          return true;
+        })
         .sort((a, b) => a.priority - b.priority)[0];
       if (!next) break;
       this.runJob(next).catch(() => {
@@ -215,8 +233,6 @@ export class TransferQueue {
     try {
       if (!site) throw new Error('Site no longer exists');
       await this.pool.connect(site.id);
-      const client = this.pool.getConnectedClient(site.id);
-      if (!client) throw new Error('Unable to establish remote connection');
 
       let prevBytes = 0;
       const startedAt = Date.now();
@@ -229,76 +245,104 @@ export class TransferQueue {
         job.speedBps = Math.round(bytes / elapsed);
       };
 
-      if (job.direction === 'upload') {
-        if (site.backupBeforeOverwrite) {
-          try {
-            const existing = await client.stat(job.remotePath);
-            if (existing && existing.type === 'file' && existing.size <= 5 * 1024 * 1024) {
-              const oldData = await client.readBuffer(job.remotePath, 5 * 1024 * 1024);
-              this.snapshots.saveBackup(site.id, job.relativePath, 'overwrite', oldData);
+      const pair = job.pairId ? site.folderPairs.find((p) => p.id === job.pairId) : undefined;
+      const baseLocal = pair ? pair.localPath : site.localRoot;
+
+      await this.pool.runWithClient(site.id, async (client) => {
+        if (job.direction === 'upload') {
+          resolveContainedRealPath(baseLocal, job.relativePath);
+          if (site.backupBeforeOverwrite) {
+            try {
+              const existing = await client.stat(job.remotePath);
+              if (existing && existing.type === 'file' && existing.size <= 5 * 1024 * 1024) {
+                const oldData = await client.readBuffer(job.remotePath, 5 * 1024 * 1024);
+                this.snapshots.saveBackup(site.id, job.relativePath, 'overwrite', oldData, {
+                  pairId: job.pairId,
+                  remotePath: job.remotePath,
+                });
+              }
+            } catch {
+              // New file or unreadable backup — proceed cleanly
             }
-          } catch {
-            // New file or unreadable backup — proceed cleanly
           }
-        }
-        await client.uploadFile(job.localPath, job.remotePath, onProgress);
-        const stat = fs.statSync(job.localPath);
-        const remoteStat = await client.stat(job.remotePath).catch(() => null);
-        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
-        this.configStore.setFileSignature(site.id, sigKey, {
-          size: stat.size,
-          localMtime: stat.mtimeMs,
-          remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
-          syncedAt: Date.now(),
-        });
-        this.auditLog.record('info', 'upload', `Uploaded ${job.relativePath} → ${site.name}`, site.id);
-      } else if (job.direction === 'download') {
-        fs.mkdirSync(path.dirname(job.localPath), { recursive: true });
-        await client.downloadFile(job.remotePath, job.localPath, onProgress);
-        const stat = fs.statSync(job.localPath);
-        const remoteStat = await client.stat(job.remotePath).catch(() => null);
-        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
-        this.configStore.setFileSignature(site.id, sigKey, {
-          size: stat.size,
-          localMtime: stat.mtimeMs,
-          remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
-          syncedAt: Date.now(),
-        });
-        this.auditLog.record('info', 'download', `Downloaded ${job.relativePath} ← ${site.name}`, site.id);
-      } else if (job.direction === 'delete-remote') {
-        if (site.backupBeforeOverwrite) {
+          await client.uploadFile(job.localPath, job.remotePath, onProgress);
+          const stat = fs.statSync(job.localPath);
+          const remoteStat = await client.stat(job.remotePath).catch(() => null);
+          const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+          this.configStore.setFileSignature(site.id, sigKey, {
+            size: stat.size,
+            localMtime: stat.mtimeMs,
+            remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
+            syncedAt: Date.now(),
+          });
+          this.auditLog.record('info', 'upload', `Uploaded ${job.relativePath} → ${site.name}`, site.id);
+        } else if (job.direction === 'download') {
+          const safeDest = resolveContainedRealPath(baseLocal, path.relative(baseLocal, job.localPath));
+          fs.mkdirSync(path.dirname(safeDest), { recursive: true });
+          const tempPart = `${safeDest}.remoftp-${crypto.randomBytes(6).toString('hex')}.part`;
           try {
-            const existing = await client.stat(job.remotePath);
-            if (existing && existing.type === 'file' && existing.size <= 5 * 1024 * 1024) {
-              const oldData = await client.readBuffer(job.remotePath, 5 * 1024 * 1024);
-              this.snapshots.saveBackup(site.id, job.relativePath, 'delete-remote', oldData);
+            await client.downloadFile(job.remotePath, tempPart, onProgress);
+            fs.renameSync(tempPart, safeDest);
+          } catch (dlErr) {
+            try {
+              if (fs.existsSync(tempPart)) fs.unlinkSync(tempPart);
+            } catch {
+              // ignore cleanup failure
             }
-          } catch {
-            // ignore
+            throw dlErr;
           }
+          const stat = fs.statSync(safeDest);
+          const remoteStat = await client.stat(job.remotePath).catch(() => null);
+          const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+          this.configStore.setFileSignature(site.id, sigKey, {
+            size: stat.size,
+            localMtime: stat.mtimeMs,
+            remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
+            syncedAt: Date.now(),
+          });
+          this.auditLog.record('info', 'download', `Downloaded ${job.relativePath} ← ${site.name}`, site.id);
+        } else if (job.direction === 'delete-remote') {
+          if (site.backupBeforeOverwrite) {
+            try {
+              const existing = await client.stat(job.remotePath);
+              if (existing && existing.type === 'file' && existing.size <= 5 * 1024 * 1024) {
+                const oldData = await client.readBuffer(job.remotePath, 5 * 1024 * 1024);
+                this.snapshots.saveBackup(site.id, job.relativePath, 'delete-remote', oldData, {
+                  pairId: job.pairId,
+                  remotePath: job.remotePath,
+                });
+              }
+            } catch {
+              // ignore
+            }
+          }
+          await client.deleteFile(job.remotePath);
+          const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+          this.configStore.removeFileSignature(site.id, sigKey);
+          this.auditLog.record('warn', 'delete', `Deleted remote ${job.relativePath} on ${site.name}`, site.id);
+        } else if (job.direction === 'delete-local') {
+          const safeTarget = resolveContainedRealPath(baseLocal, job.relativePath);
+          if (fs.existsSync(safeTarget) && !fs.lstatSync(safeTarget).isSymbolicLink()) {
+            fs.unlinkSync(safeTarget);
+          }
+          const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+          this.configStore.removeFileSignature(site.id, sigKey);
         }
-        await client.deleteFile(job.remotePath);
-        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
-        this.configStore.removeFileSignature(site.id, sigKey);
-        this.auditLog.record('warn', 'delete', `Deleted remote ${job.relativePath} on ${site.name}`, site.id);
-      } else if (job.direction === 'delete-local') {
-        if (fs.existsSync(job.localPath)) {
-          fs.unlinkSync(job.localPath);
-        }
-        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
-        this.configStore.removeFileSignature(site.id, sigKey);
-      }
+      });
 
       job.status = 'completed';
       job.transferredBytes = job.totalBytes || job.transferredBytes;
       job.completedAt = new Date().toISOString();
-      if (job.pairId) {
-        const nextPairs = site.folderPairs.map((p) =>
-          p.id === job.pairId ? { ...p, lastSyncedAt: job.completedAt } : p,
-        );
-        this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt, folderPairs: nextPairs });
-      } else {
-        this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt });
+      const freshSite = this.configStore.getSite(site.id);
+      if (freshSite) {
+        if (job.pairId) {
+          const nextPairs = freshSite.folderPairs.map((p) =>
+            p.id === job.pairId ? { ...p, lastSyncedAt: job.completedAt } : p,
+          );
+          this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt, folderPairs: nextPairs });
+        } else {
+          this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt });
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Lock, ShieldCheck, Trash2, Unlock, X } from 'lucide-react';
+import { Download, Lock, ShieldCheck, Trash2, Unlock, X } from 'lucide-react';
 import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { AuditEntry, TrustEntry } from '../types/api';
 import { formatTime } from '../utils/format';
 
 export function SecurityModal() {
-  const { prefs, securityModalOpen, setSecurityModalOpen, securityStatus, refreshSecurity, pushToast } = useAppStore();
+  const { prefs, updatePrefs, securityModalOpen, setSecurityModalOpen, securityStatus, refreshSecurity, pushToast } = useAppStore();
   const t = getDict(prefs.language);
+  const isFa = prefs.language === 'fa';
   const [trusted, setTrusted] = useState<TrustEntry[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [passInput, setPassInput] = useState('');
@@ -100,14 +101,46 @@ export function SecurityModal() {
           </div>
 
           {/* Master Passphrase Lock */}
-          <div className="rounded-xl border p-4" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface-2)' }}>
-            <div className="mb-2 flex items-center gap-2 font-semibold">
-              {securityStatus?.masterLockEnabled ? (
-                <Lock className="h-4 w-4 text-emerald-400" />
-              ) : (
-                <Unlock className="h-4 w-4 text-slate-400" />
+          <div className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface-2)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                {securityStatus?.masterLockEnabled ? (
+                  <Lock className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <Unlock className="h-4 w-4 text-slate-400" />
+                )}
+                <span>{t.security.masterLock}</span>
+              </div>
+              {securityStatus?.masterLockEnabled && (
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {isFa ? 'قفل خودکار:' : 'Auto-lock:'}
+                  </label>
+                  <select
+                    value={prefs.autoLockMinutes}
+                    onChange={(e) => void updatePrefs({ autoLockMinutes: Number(e.target.value) })}
+                    className="h-7 rounded-lg border px-2 text-[11px] outline-none"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <option value={0}>{isFa ? 'خاموش' : 'Off'}</option>
+                    <option value={1}>{isFa ? '۱ دقیقه' : '1 min'}</option>
+                    <option value={5}>{isFa ? '۵ دقیقه' : '5 min'}</option>
+                    <option value={15}>{isFa ? '۱۵ دقیقه' : '15 min'}</option>
+                    <option value={30}>{isFa ? '۳۰ دقیقه' : '30 min'}</option>
+                    <option value={60}>{isFa ? '۶۰ دقیقه' : '60 min'}</option>
+                  </select>
+                  <button
+                    onClick={async () => {
+                      await window.remoAPI.security.lockNow();
+                      setSecurityModalOpen(false);
+                      await refreshSecurity();
+                    }}
+                    className="h-7 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    {isFa ? 'قفل فوری' : 'Lock Now'}
+                  </button>
+                </div>
               )}
-              <span>{t.security.masterLock}</span>
             </div>
             <div className="flex flex-wrap gap-2">
               <input
@@ -178,16 +211,32 @@ export function SecurityModal() {
           <div>
             <div className="mb-2 flex items-center justify-between">
               <h3 className="font-semibold">{t.security.auditLog}</h3>
-              <button
-                onClick={async () => {
-                  await window.remoAPI.security.auditClear();
-                  await reload();
-                }}
-                className="text-[11px] hover:underline"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {t.security.clearLog}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={async () => {
+                    try {
+                      const saved = await window.remoAPI.security.auditExport();
+                      if (saved) pushToast('success', isFa ? 'گزارش امنیتی ذخیره شد.' : 'Redacted audit log exported.');
+                    } catch (err) {
+                      pushToast('error', err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                  className="flex items-center gap-1 text-[11px] text-cyan-400 hover:underline"
+                >
+                  <Download className="h-3 w-3" />
+                  {isFa ? 'خروجی JSON' : 'Export JSON'}
+                </button>
+                <button
+                  onClick={async () => {
+                    await window.remoAPI.security.auditClear();
+                    await reload();
+                  }}
+                  className="text-[11px] hover:underline"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.security.clearLog}
+                </button>
+              </div>
             </div>
             <div className="max-h-48 overflow-y-auto rounded-xl border p-2 space-y-1" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface-2)' }}>
               {audit.map((a) => (

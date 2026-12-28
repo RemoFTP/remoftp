@@ -38,6 +38,31 @@ export function App() {
     void init();
   }, [init]);
 
+  // Idle Auto-Lock timer (active only when Master Passphrase Lock is enabled & configured > 0m)
+  useEffect(() => {
+    const minutes = prefs.autoLockMinutes;
+    if (!securityStatus?.masterLockEnabled || securityStatus?.isLocked || !minutes || minutes <= 0) {
+      return;
+    }
+    const timeoutMs = minutes * 60_000;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        void window.remoAPI.security.lockNow().then(() => {
+          void useAppStore.getState().refreshSecurity();
+        });
+      }, timeoutMs);
+    };
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'wheel'];
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    reset();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+    };
+  }, [prefs.autoLockMinutes, securityStatus?.masterLockEnabled, securityStatus?.isLocked]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || !activeSiteId) return;

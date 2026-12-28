@@ -43,6 +43,9 @@ export class BasicFtpAdapter implements IRemoteClient {
     };
 
     const isSecure = site.protocol === 'ftps-explicit' || site.protocol === 'ftps-implicit';
+    if (/[\r\n\0]/.test(site.username || '') || /[\r\n\0]/.test(creds.password ?? '')) {
+      throw new Error('FTP/FTPS credentials cannot contain control characters (CR/LF/NUL).');
+    }
     const secureMode: boolean | 'implicit' =
       site.protocol === 'ftps-implicit' ? 'implicit' : site.protocol === 'ftps-explicit' ? true : false;
 
@@ -268,13 +271,14 @@ export class BasicFtpAdapter implements IRemoteClient {
       });
   }
 
-  async listRecursive(remoteRoot: string, maxDepth = 8): Promise<RemoteEntry[]> {
+  async listRecursive(remoteRoot: string, maxDepth = 8, maxEntries = 25000): Promise<RemoteEntry[]> {
     const results: RemoteEntry[] = [];
     const safeRoot = sanitizeRemotePath(remoteRoot);
     const walk = async (dir: string, depth: number) => {
-      if (depth > maxDepth) return;
+      if (depth > maxDepth || results.length >= maxEntries) return;
       const entries = await this.list(dir);
       for (const entry of entries) {
+        if (results.length >= maxEntries) return;
         results.push(entry);
         if (entry.type === 'dir') {
           if (entry.name === '.git' || entry.name === 'node_modules') continue;

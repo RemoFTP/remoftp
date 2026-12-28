@@ -7,8 +7,18 @@ export interface ParsedFileZillaSite extends FileZillaImportCandidate {
   plainPassword?: string;
 }
 
+const MAX_XML_BYTES = 5 * 1024 * 1024;
+
 function unescapeXml(str: string): string {
   return str
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -63,20 +73,38 @@ export function getDefaultFileZillaPath(): string {
 
 /**
  * Safe entity-free parser for FileZilla sitemanager.xml.
- * Strips DOCTYPE declarations and ignores external entities to prevent XXE.
+ * Strips DOCTYPE declarations (including internal DTD subsets) and ignores external entities to prevent XXE.
  */
 export function parseFileZillaXml(xml: string): ParsedFileZillaSite[] {
-  if (typeof xml !== 'string' || xml.length > 5 * 1024 * 1024) {
+  if (typeof xml !== 'string' || xml.length > MAX_XML_BYTES) {
     throw new Error('Invalid or oversized XML file');
   }
-  // Reject DTD/ENTITY blocks entirely
-  const safeXml = xml.replace(/<!DOCTYPE[\s\S]*?>/gi, '').replace(/<!ENTITY[\s\S]*?>/gi, '');
-  const results: ParsedFileZillaSite[] = [];
-  const serverRe = /<Server>([\s\S]*?)<\/Server>/gi;
+  // Reject DTD / internal subset / ENTITY / notation blocks completely
+  const safeXml = xml
+    .replace(/<!DOCTYPE[\s\S]*?(?:\]\s*>|>)/gi, '')
+    .replace(/<!ENTITY[\s\S]*?>/gi, '')
+    .replace(/<!NOTATION[\s\S]*?>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
 
+  const results: ParsedFileZillaSite[] = [];
+  const folderStack: string[] = [];
+
+  // Tokenize Folder open/close and Server blocks in document order to preserve group names
+  const tokenRe = /<Folder[^>]*>([^<]*)|<\/Folder>|<Server>([\s\S]*?)<\/Server>/gi;
   let match: RegExpExecArray | null;
-  while ((match = serverRe.exec(safeXml)) !== null) {
-    const block = match[1];
+  while ((match = tokenRe.exec(safeXml)) !== null) {
+    const token = match[0];
+    if (/^<Folder/i.test(token)) {
+      const folderName = unescapeXml((match[1] ?? '').trim());
+      folderStack.push(folderName);
+      continue;
+    }
+    if (/^<\/Folder>/i.test(token)) {
+      folderStack.pop();
+      continue;
+    }
+
+    const block = match[2] ?? '';
     const host = extractTag(block, 'Host');
     if (!host) continue;
 
@@ -87,6 +115,7 @@ export function parseFileZillaXml(xml: string): ParsedFileZillaSite[] {
     const username = extractTag(block, 'User');
     const localRoot = extractTag(block, 'LocalDir');
     const remoteRoot = decodeFileZillaRemoteDir(extractTag(block, 'RemoteDir'));
+    const group = folderStack.filter(Boolean).join(' / ').slice(0, 48) || 'FileZilla Import';
 
     const passMatch = block.match(/<Pass(?:\s+encoding="([^"]*)")?>([\s\S]*?)<\/Pass>/i);
     let plainPassword: string | undefined;
@@ -101,7 +130,7 @@ export function parseFileZillaXml(xml: string): ParsedFileZillaSite[] {
 
     results.push({
       name,
-      group: 'FileZilla Import',
+      group,
       protocol,
       host,
       port: Number.isInteger(portNum) && portNum > 0 && portNum <= 65535 ? portNum : defaultPort,
@@ -121,6 +150,13 @@ export function loadFileZillaCandidates(xmlPath?: string): ParsedFileZillaSite[]
   const target = xmlPath || getDefaultFileZillaPath();
   if (!fs.existsSync(target)) {
     return [];
+  }
+  const stat = fs.lstatSync(target);
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error('Selected FileZilla XML must be a regular file');
+  }
+  if (stat.size > MAX_XML_BYTES) {
+    throw new Error('FileZilla XML file exceeds 5 MB limit');
   }
   const content = fs.readFileSync(target, 'utf8');
   return parseFileZillaXml(content);

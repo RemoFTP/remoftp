@@ -4,16 +4,28 @@ import path from 'node:path';
 import type { GitFileState, GitStatusReport } from '../types';
 
 function runGit(cwd: string, args: string[], timeoutMs = 10000): Promise<string> {
+  // Disable fsmonitor, hooks, and ext protocols so untrusted repo configs cannot execute commands
+  const hardenedArgs = [
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.hooksPath=',
+    '-c', 'protocol.ext.allow=never',
+    ...args,
+  ];
   return new Promise((resolve, reject) => {
     execFile(
       'git',
-      args,
+      hardenedArgs,
       {
         cwd,
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_TERMINAL_PROMPT: '0',
+          LC_ALL: 'C',
+        },
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -180,6 +192,7 @@ export async function getGitHeadFileContent(localRoot: string, relativePath: str
     const repoRoot = (await runGit(localRoot, ['rev-parse', '--show-toplevel'])).trim();
     const abs = path.resolve(localRoot, relativePath);
     const repoRel = path.relative(repoRoot, abs).replace(/\\/g, '/');
+    if (!repoRel || repoRel.startsWith('..') || repoRel.startsWith('-')) return null;
     return await runGit(repoRoot, ['show', `HEAD:${repoRel}`]);
   } catch {
     return null;

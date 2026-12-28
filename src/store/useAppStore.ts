@@ -64,6 +64,7 @@ interface AppState {
   setDock: (open: boolean, tab?: AppState['dockTab']) => void;
   toggleTheme: () => Promise<void>;
   toggleLanguage: () => Promise<void>;
+  updatePrefs: (patch: Partial<AppPreferences>) => Promise<void>;
   scanSite: (siteId: string, connectIfNeeded?: boolean, pairIds?: string[]) => Promise<void>;
   saveFolderPairs: (siteId: string, pairs: FolderPair[]) => Promise<void>;
   connectSite: (siteId: string) => Promise<void>;
@@ -238,6 +239,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   async toggleLanguage() {
     const next = get().prefs.language === 'fa' ? 'en' : 'fa';
     const updated = await window.remoAPI.prefs.update({ language: next });
+    applyDocumentPreferences(updated.language, updated.theme);
+    set({ prefs: updated });
+  },
+
+  async updatePrefs(patch) {
+    const updated = await window.remoAPI.prefs.update(patch);
     applyDocumentPreferences(updated.language, updated.theme);
     set({ prefs: updated });
   },

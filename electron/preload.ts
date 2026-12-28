@@ -103,7 +103,8 @@ const api = {
   },
   liveEdit: {
     list: () => ipcRenderer.invoke('liveEdit:list') as Promise<LiveEditSession[]>,
-    open: (siteId: string, relativePath: string) => ipcRenderer.invoke('liveEdit:open', siteId, relativePath) as Promise<LiveEditSession>,
+    open: (siteId: string, relativePath: string, pairId?: string) =>
+      ipcRenderer.invoke('liveEdit:open', siteId, relativePath, pairId) as Promise<LiveEditSession>,
     close: (id: string) => ipcRenderer.invoke('liveEdit:close', id) as Promise<boolean>,
   },
   snapshots: {
@@ -123,6 +124,7 @@ const api = {
     trustRevoke: (key: string) => ipcRenderer.invoke('security:trustRevoke', key) as Promise<boolean>,
     trustRespond: (requestId: string, accepted: boolean) => ipcRenderer.invoke('security:trustRespond', requestId, accepted) as Promise<boolean>,
     auditList: () => ipcRenderer.invoke('security:auditList') as Promise<AuditEntry[]>,
+    auditExport: () => ipcRenderer.invoke('security:auditExport') as Promise<boolean>,
     auditClear: () => ipcRenderer.invoke('security:auditClear') as Promise<boolean>,
     lockSet: (passphrase: string) => ipcRenderer.invoke('security:lockSet', passphrase) as Promise<boolean>,
     lockDisable: (currentPassphrase: string) => ipcRenderer.invoke('security:lockDisable', currentPassphrase) as Promise<boolean>,

@@ -56,6 +56,25 @@ export function TrustPromptModal() {
               </div>
             </div>
           )}
+          {(trustPrompt.subject || trustPrompt.issuer || trustPrompt.validTo) && (
+            <div className="grid grid-cols-1 gap-1 border-t pt-2 text-[10px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+              {trustPrompt.subject && (
+                <div>CN: <span className="font-mono-code" style={{ color: 'var(--text-secondary)' }}>{trustPrompt.subject}</span></div>
+              )}
+              {trustPrompt.issuer && (
+                <div>Issuer: <span className="font-mono-code" style={{ color: 'var(--text-secondary)' }}>{trustPrompt.issuer}</span></div>
+              )}
+              {trustPrompt.validTo && (() => {
+                const expMs = Date.parse(trustPrompt.validTo);
+                const expired = Number.isFinite(expMs) && expMs < Date.now();
+                return (
+                  <div className={expired ? 'text-rose-400 font-semibold' : ''}>
+                    Valid until: <span className="font-mono-code">{trustPrompt.validTo}</span>{expired ? ' (EXPIRED!)' : ''}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
@@ -89,7 +108,7 @@ export function ProdGuardModal() {
     const req = prodGuard.req!;
     closeProdGuard();
     try {
-      const res = await window.remoAPI.sync.execute(req);
+      const res = await window.remoAPI.sync.execute({ ...req, confirmProd: true });
       setDock(true, 'queue');
       pushToast('success', `Queued ${res.queuedCount} production transfer(s).`);
     } catch (err) {

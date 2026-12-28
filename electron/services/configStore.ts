@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppPreferences, SiteConfig, SiteInput } from '../types';
+import { validateSafeKey } from '../security/validator';
 
 export interface FileSignature {
   size: number;
@@ -54,22 +55,66 @@ export class ConfigStore {
       if (!fs.existsSync(this.filePath)) return;
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<StoreData>;
       if (parsed && typeof parsed === 'object') {
+        const cleanSyncState = Object.create(null) as Record<string, Record<string, FileSignature>>;
+        if (parsed.syncState && typeof parsed.syncState === 'object' && !Array.isArray(parsed.syncState)) {
+          for (const [siteKey, files] of Object.entries(parsed.syncState)) {
+            if (!files || typeof files !== 'object' || Array.isArray(files)) continue;
+            try {
+              const safeSite = validateSafeKey(siteKey);
+              const inner = Object.create(null) as Record<string, FileSignature>;
+              for (const [fileKey, sig] of Object.entries(files)) {
+                if (!sig || typeof sig !== 'object') continue;
+                try {
+                  inner[validateSafeKey(fileKey)] = sig;
+                } catch {
+                  // skip invalid key
+                }
+              }
+              cleanSyncState[safeSite] = inner;
+            } catch {
+              // skip invalid key
+            }
+          }
+        }
+        const mergedPrefs = { ...DEFAULT_PREFERENCES, ...(parsed.preferences ?? {}) };
+        if (!Array.isArray(mergedPrefs.recentSiteIds)) mergedPrefs.recentSiteIds = [];
         this.data = {
           version: 1,
           sites: Array.isArray(parsed.sites) ? parsed.sites : [],
-          preferences: { ...DEFAULT_PREFERENCES, ...(parsed.preferences ?? {}) },
-          syncState: parsed.syncState && typeof parsed.syncState === 'object' ? parsed.syncState : {},
+          preferences: mergedPrefs,
+          syncState: cleanSyncState,
         };
       }
     } catch {
-      // Keep safe defaults
+      // Preserve corrupt config file for manual recovery instead of wiping sites on next save
+      try {
+        if (fs.existsSync(this.filePath)) {
+          fs.copyFileSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+        }
+      } catch {
+        // Best-effort backup
+      }
     }
   }
 
   private save(): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    const plainSync: Record<string, Record<string, FileSignature>> = {};
+    for (const [siteKey, files] of Object.entries(this.data.syncState)) {
+      const inner: Record<string, FileSignature> = {};
+      for (const [fileKey, sig] of Object.entries(files)) {
+        inner[fileKey] = sig;
+      }
+      plainSync[siteKey] = inner;
+    }
+    const payload: StoreData = {
+      version: 1,
+      sites: this.data.sites,
+      preferences: this.data.preferences,
+      syncState: plainSync,
+    };
+    const tmp = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
   }
 
@@ -162,12 +207,20 @@ export class ConfigStore {
   }
 
   getSyncState(siteId: string): Record<string, FileSignature> {
-    return { ...(this.data.syncState[siteId] ?? {}) };
+    const safeSite = validateSafeKey(siteId);
+    const found = Object.prototype.hasOwnProperty.call(this.data.syncState, safeSite)
+      ? this.data.syncState[safeSite]
+      : undefined;
+    return { ...(found ?? {}) };
   }
 
   setFileSignature(siteId: string, relativePath: string, sig: FileSignature): void {
-    if (!this.data.syncState[siteId]) this.data.syncState[siteId] = {};
-    this.data.syncState[siteId][relativePath] = sig;
+    const safeSite = validateSafeKey(siteId);
+    const safeFile = validateSafeKey(relativePath);
+    if (!Object.prototype.hasOwnProperty.call(this.data.syncState, safeSite)) {
+      this.data.syncState[safeSite] = Object.create(null) as Record<string, FileSignature>;
+    }
+    this.data.syncState[safeSite][safeFile] = sig;
     this.save();
   }
 

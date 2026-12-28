@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client as SshClient, type SFTPWrapper, type FileEntry } from 'ssh2';
-import { TrustStore, computeSha256Fingerprint } from '../security/trustStore';
+import { TrustStore, computeSha256Fingerprint, formatHexFingerprint } from '../security/trustStore';
 import { joinRemotePath, redactSensitiveText, sanitizeRemotePath } from '../security/validator';
 import type { Protocol, RemoteEntry, SiteConfig } from '../types';
 import type { IRemoteClient, RemoteConnectResult, RemoteCredentials, RemoteLogFn, TransferProgressFn } from './ftpClient';
@@ -35,13 +35,14 @@ export class SftpAdapter implements IRemoteClient {
       keepaliveInterval: 15000,
       hostHash: 'sha256',
       // Async 2-arg hostVerifier pauses SSH handshake BEFORE any credentials are sent!
+      // ssh2 with hostHash='sha256' passes a lowercase 64-char SHA-256 hex digest string.
       hostVerifier: (keyHash: Buffer | string, verify: (valid: boolean) => void) => {
         const fp =
           Buffer.isBuffer(keyHash)
             ? computeSha256Fingerprint(keyHash)
             : keyHash.includes(':')
               ? keyHash.toUpperCase()
-              : computeSha256Fingerprint(Buffer.from(keyHash, 'hex'));
+              : formatHexFingerprint(keyHash);
 
         this.trustStore
           .verifyOrPrompt({
@@ -72,6 +73,10 @@ export class SftpAdapter implements IRemoteClient {
     } else if (site.authMethod === 'ssh-key') {
       if (!site.privateKeyPath || !fs.existsSync(site.privateKeyPath)) {
         throw new Error('SSH private key file not found');
+      }
+      const keyStat = fs.statSync(site.privateKeyPath);
+      if (!keyStat.isFile() || keyStat.size > 256 * 1024) {
+        throw new Error('SSH private key must be a regular file under 256 KB');
       }
       connectConfig.privateKey = fs.readFileSync(site.privateKeyPath);
       if (creds.passphrase) connectConfig.passphrase = creds.passphrase;
@@ -188,13 +193,14 @@ export class SftpAdapter implements IRemoteClient {
     });
   }
 
-  async listRecursive(remoteRoot: string, maxDepth = 8): Promise<RemoteEntry[]> {
+  async listRecursive(remoteRoot: string, maxDepth = 8, maxEntries = 25000): Promise<RemoteEntry[]> {
     const results: RemoteEntry[] = [];
     const safeRoot = sanitizeRemotePath(remoteRoot);
     const walk = async (dir: string, depth: number) => {
-      if (depth > maxDepth) return;
+      if (depth > maxDepth || results.length >= maxEntries) return;
       const entries = await this.list(dir);
       for (const entry of entries) {
+        if (results.length >= maxEntries) return;
         results.push(entry);
         if (entry.type === 'dir') {
           if (entry.name === '.git' || entry.name === 'node_modules') continue;
@@ -290,9 +296,31 @@ export class SftpAdapter implements IRemoteClient {
       throw new Error('File exceeds preview size limit');
     }
     return new Promise((resolve, reject) => {
-      sftp.readFile(safe, (err, data) => {
-        if (err) reject(new Error(err.message));
-        else resolve(data);
+      const stream = sftp.createReadStream(safe);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let done = false;
+      const fail = (err: Error) => {
+        if (done) return;
+        done = true;
+        stream.destroy();
+        reject(err);
+      };
+      stream.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > maxBytes) {
+          fail(new Error('File exceeds preview size limit'));
+          return;
+        }
+        chunks.push(buf);
+      });
+      stream.once('error', (err: Error) => fail(new Error(err.message)));
+      stream.once('end', () => {
+        if (!done) {
+          done = true;
+          resolve(Buffer.concat(chunks));
+        }
       });
     });
   }

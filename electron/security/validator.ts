@@ -1,9 +1,19 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import type { AuthMethod, ConflictPolicy, EnvironmentTag, FolderPair, Protocol, SiteInput } from '../types';
+import type {
+  AuthMethod,
+  ConflictPolicy,
+  EnvironmentTag,
+  FolderPair,
+  Protocol,
+  SiteInput,
+  SyncMode,
+} from '../types';
 
 const ALLOWED_PROTOCOLS = new Set<Protocol>(['ftp', 'ftps-explicit', 'ftps-implicit', 'sftp']);
 const ALLOWED_AUTH = new Set<AuthMethod>(['password', 'ssh-key', 'ssh-agent']);
 const ALLOWED_ENVS = new Set<EnvironmentTag>(['dev', 'staging', 'prod']);
+const ALLOWED_SYNC_MODES = new Set<SyncMode>(['push', 'pull', 'committed', 'mirror', 'two-way']);
 const ALLOWED_POLICIES = new Set<ConflictPolicy>([
   'newer',
   'older',
@@ -14,12 +24,54 @@ const ALLOWED_POLICIES = new Set<ConflictPolicy>([
   'ask',
 ]);
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const DANGEROUS_EXECUTABLE_EXT = new Set([
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.msi',
+  '.msp',
+  '.scr',
+  '.pif',
+  '.ps1',
+  '.psm1',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.wsf',
+  '.wsh',
+  '.hta',
+  '.lnk',
+  '.reg',
+  '.dll',
+  '.cpl',
+  '.jar',
+]);
+
 export function containsControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
   }
   return false;
+}
+
+export function validateSafeKey(key: string): string {
+  if (typeof key !== 'string' || !key || key.length > 512 || containsControlChars(key)) {
+    throw new Error('Invalid storage key');
+  }
+  if (FORBIDDEN_KEYS.has(key)) {
+    throw new Error('Disallowed storage key');
+  }
+  return key;
+}
+
+export function isDangerousExecutable(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return DANGEROUS_EXECUTABLE_EXT.has(ext);
 }
 
 /**
@@ -63,13 +115,25 @@ export function toRelativePosix(input: string): string {
   for (const part of normalized.split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') throw new Error('Path traversal is not permitted');
+    if (part.includes(':')) throw new Error('Invalid colon in relative path segment');
+    if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(part)) {
+      throw new Error('Windows reserved device name is not permitted');
+    }
     parts.push(part);
   }
   return parts.join('/');
 }
 
+function isWithinRoot(rootPath: string, candidatePath: string): boolean {
+  const cmpRoot = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath;
+  const cmpCandidate = process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath;
+  const sep = path.sep;
+  return cmpCandidate === cmpRoot || cmpCandidate.startsWith(cmpRoot.endsWith(sep) ? cmpRoot : cmpRoot + sep);
+}
+
 /**
- * Guarantees that `relativePath` resolves strictly within `rootDir` (Windows-safe case folding).
+ * Guarantees that `relativePath` resolves strictly within `rootDir` (Windows-safe case folding,
+ * reserved device name rejection, and NTFS Alternate Data Stream blocking).
  */
 export function resolveSafeLocalPath(rootDir: string, relativePath: string): string {
   if (!rootDir || typeof rootDir !== 'string' || containsControlChars(rootDir)) {
@@ -82,12 +146,62 @@ export function resolveSafeLocalPath(rootDir: string, relativePath: string): str
   if (path.isAbsolute(relativePath) || /^[a-zA-Z]:/.test(relativePath)) {
     throw new Error('Absolute path is not allowed where relative path is expected');
   }
+  const segments = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg.includes(':')) {
+      throw new Error('Alternate data streams / drive colons are blocked');
+    }
+    if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(seg)) {
+      throw new Error('Windows reserved device name is blocked');
+    }
+  }
   const candidate = path.resolve(absRoot, relativePath);
-  const cmpRoot = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
-  const cmpCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
-  const sep = path.sep;
-  if (cmpCandidate !== cmpRoot && !cmpCandidate.startsWith(cmpRoot.endsWith(sep) ? cmpRoot : cmpRoot + sep)) {
+  if (!isWithinRoot(absRoot, candidate)) {
     throw new Error('Local path traversal blocked');
+  }
+  return candidate;
+}
+
+/**
+ * Same as resolveSafeLocalPath, plus canonicalizes symlinks/junctions via realpathSync
+ * so links inside `rootDir` cannot escape to outside directories (e.g. %APPDATA% or System32).
+ */
+export function resolveContainedRealPath(rootDir: string, relativePath: string): string {
+  const candidate = resolveSafeLocalPath(rootDir, relativePath);
+  const absRoot = path.resolve(rootDir);
+  if (!fs.existsSync(absRoot)) {
+    return candidate;
+  }
+  const realRoot = fs.realpathSync(absRoot);
+
+  // Walk upward to the deepest existing ancestor so non-existent leaf paths are also verified
+  let probe = candidate;
+  const tail: string[] = [];
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(path.basename(probe));
+    probe = parent;
+  }
+
+  let realProbe = probe;
+  if (fs.existsSync(probe)) {
+    try {
+      const lstat = fs.lstatSync(probe);
+      if (tail.length === 0 && lstat.isSymbolicLink()) {
+        // Resolve link target to make sure it stays strictly inside realRoot
+        realProbe = fs.realpathSync(probe);
+      } else {
+        realProbe = fs.realpathSync(probe);
+      }
+    } catch {
+      throw new Error('Refusing to follow broken or unreadable symbolic link');
+    }
+  }
+
+  const finalPath = tail.length > 0 ? path.join(realProbe, ...tail) : realProbe;
+  if (!isWithinRoot(realRoot, finalPath)) {
+    throw new Error('Symbolic link escape outside root directory blocked');
   }
   return candidate;
 }
@@ -98,6 +212,9 @@ export function validateHost(host: string): string {
   if (containsControlChars(trimmed) || /[\s/\\@?#]/.test(trimmed)) {
     throw new Error('Host contains invalid characters');
   }
+  if (trimmed.startsWith('-')) {
+    throw new Error('Host cannot start with a hyphen');
+  }
   return trimmed;
 }
 
@@ -107,6 +224,27 @@ export function validatePort(port: number): number {
     throw new Error('Port must be an integer between 1 and 65535');
   }
   return n;
+}
+
+export function validateSyncMode(mode: unknown): SyncMode {
+  if (typeof mode !== 'string' || !ALLOWED_SYNC_MODES.has(mode as SyncMode)) {
+    throw new Error('Invalid sync mode');
+  }
+  return mode as SyncMode;
+}
+
+export function validateConflictPolicy(policy: unknown): ConflictPolicy {
+  if (typeof policy !== 'string' || !ALLOWED_POLICIES.has(policy as ConflictPolicy)) {
+    throw new Error('Invalid conflict policy');
+  }
+  return policy as ConflictPolicy;
+}
+
+export function validateCommitSha(sha: unknown): string {
+  if (typeof sha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sha.trim())) {
+    throw new Error('Invalid commit SHA');
+  }
+  return sha.trim();
 }
 
 export function validateSiteInput(raw: unknown): SiteInput {
@@ -130,12 +268,18 @@ export function validateSiteInput(raw: unknown): SiteInput {
   const username = typeof s.username === 'string' ? s.username.trim() : '';
   if (containsControlChars(username) || username.length > 128) throw new Error('Invalid username');
   const localRoot = typeof s.localRoot === 'string' ? s.localRoot.trim() : '';
-  if (localRoot && containsControlChars(localRoot)) throw new Error('Invalid local root directory');
+  if (localRoot && (localRoot.length > 512 || containsControlChars(localRoot))) {
+    throw new Error('Invalid local root directory');
+  }
   const remoteRoot = sanitizeRemotePath(typeof s.remoteRoot === 'string' ? s.remoteRoot : '/');
   const group = typeof s.group === 'string' && !containsControlChars(s.group) ? s.group.trim().slice(0, 48) : 'General';
-  const maxConnections = Math.min(8, Math.max(1, Math.floor(Number(s.maxConnections ?? 3))));
-  const clockOffsetSeconds = Number.isFinite(Number(s.clockOffsetSeconds))
-    ? Math.max(-86400 * 2, Math.min(86400 * 2, Math.round(Number(s.clockOffsetSeconds))))
+  const rawMaxConn = Number(s.maxConnections ?? 3);
+  const maxConnections = Number.isFinite(rawMaxConn)
+    ? Math.min(8, Math.max(1, Math.floor(rawMaxConn)))
+    : 3;
+  const rawClock = Number(s.clockOffsetSeconds);
+  const clockOffsetSeconds = Number.isFinite(rawClock)
+    ? Math.max(-86400 * 2, Math.min(86400 * 2, Math.round(rawClock)))
     : 0;
   const customIgnores = Array.isArray(s.customIgnores)
     ? s.customIgnores
@@ -154,7 +298,9 @@ export function validateSiteInput(raw: unknown): SiteInput {
               ? p.id
               : `pair_${idx + 1}`;
           const localPath = typeof p.localPath === 'string' ? p.localPath.trim() : '';
-          if (containsControlChars(localPath)) throw new Error('Invalid local path in folder pair');
+          if (localPath.length > 512 || containsControlChars(localPath)) {
+            throw new Error('Invalid local path in folder pair');
+          }
           const remotePath = sanitizeRemotePath(typeof p.remotePath === 'string' ? p.remotePath : '/');
           const labelRaw = typeof p.label === 'string' && !containsControlChars(p.label) ? p.label.trim().slice(0, 64) : '';
           const fallbackLabel = path.basename(localPath) || path.posix.basename(remotePath) || `Folder ${idx + 1}`;
@@ -164,11 +310,22 @@ export function validateSiteInput(raw: unknown): SiteInput {
             localPath,
             remotePath,
             enabled: p.enabled !== false,
-            lastSyncedAt: typeof p.lastSyncedAt === 'string' ? p.lastSyncedAt : undefined,
+            lastSyncedAt:
+              typeof p.lastSyncedAt === 'string' && p.lastSyncedAt.length <= 40 ? p.lastSyncedAt : undefined,
           };
         })
         .filter((p) => p.localPath.length > 0)
     : [];
+
+  const password = typeof s.password === 'string' ? s.password : undefined;
+  if (password && password.length > 4096) throw new Error('Password exceeds maximum length');
+  if (password && protocol !== 'sftp' && /[\r\n\0]/.test(password)) {
+    throw new Error('FTP/FTPS passwords cannot contain control characters (CR/LF/NUL)');
+  }
+  const passphrase = typeof s.passphrase === 'string' ? s.passphrase : undefined;
+  if (passphrase && (passphrase.length > 4096 || passphrase.includes('\0'))) {
+    throw new Error('Invalid SSH key passphrase');
+  }
 
   return {
     id: typeof s.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(s.id) ? s.id : undefined,
@@ -180,7 +337,10 @@ export function validateSiteInput(raw: unknown): SiteInput {
     username,
     authMethod,
     privateKeyPath:
-      typeof s.privateKeyPath === 'string' && s.privateKeyPath.trim() && !containsControlChars(s.privateKeyPath)
+      typeof s.privateKeyPath === 'string' &&
+      s.privateKeyPath.trim() &&
+      s.privateKeyPath.trim().length <= 512 &&
+      !containsControlChars(s.privateKeyPath)
         ? s.privateKeyPath.trim()
         : undefined,
     localRoot,
@@ -200,33 +360,43 @@ export function validateSiteInput(raw: unknown): SiteInput {
       typeof s.lastDeployedCommit === 'string' && /^[0-9a-f]{7,40}$/i.test(s.lastDeployedCommit)
         ? s.lastDeployedCommit
         : undefined,
-    lastSyncedAt: typeof s.lastSyncedAt === 'string' ? s.lastSyncedAt : undefined,
+    lastSyncedAt:
+      typeof s.lastSyncedAt === 'string' && s.lastSyncedAt.length <= 40 ? s.lastSyncedAt : undefined,
     maxConnections,
     encoding: s.encoding === 'latin1' ? 'latin1' : 'utf8',
     backupBeforeOverwrite: s.backupBeforeOverwrite !== false,
     notes: typeof s.notes === 'string' ? s.notes.slice(0, 500) : undefined,
-    password: typeof s.password === 'string' ? s.password : undefined,
+    password,
     clearPassword: Boolean(s.clearPassword),
-    passphrase: typeof s.passphrase === 'string' ? s.passphrase : undefined,
+    passphrase,
     clearPassphrase: Boolean(s.clearPassphrase),
   };
 }
 
 /**
- * Scrubs passwords, tokens, passphrases, and private keys before logging to console or audit log.
+ * Scrubs passwords, tokens, passphrases, cookies, auth headers, and private keys
+ * before displaying or persisting logs.
  */
 export function redactSensitiveText(input: string): string {
   if (!input) return '';
   return input
     .replace(/(\bPASS\s+).+/gi, '$1[REDACTED]')
+    .replace(/(\bACCT\s+).+/gi, '$1[REDACTED]')
+    .replace(/(\bAuthorization:\s*)\S+(?:\s+\S+)?/gi, '$1[REDACTED]')
+    .replace(/(\b(?:Set-)?Cookie:\s*)[^\r\n]+/gi, '$1[REDACTED]')
+    .replace(/(\bX-API-Key:\s*)\S+/gi, '$1[REDACTED]')
     .replace(/(\bAUTH\s+bearer\s+)\S+/gi, '$1[REDACTED]')
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
     .replace(/(password|passphrase|secret|token|apikey|api_key)\s*([:=])\s*([^\s"',;]+)/gi, '$1$2[REDACTED]')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[PRIVATE KEY REDACTED]')
-    .replace(/([a-z]+:\/\/[^:\s/]+:)[^@\s/]+(@)/gi, '$1[REDACTED]$2');
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?-----END [A-Z0-9 ]*(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/g,
+      '[PRIVATE KEY REDACTED]',
+    )
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/]+:)[^@\s/]+(@)/gi, '$1[REDACTED]$2');
 }
 
 export function validateId(id: unknown): string {
-  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || FORBIDDEN_KEYS.has(id)) {
     throw new Error('Invalid identifier');
   }
   return id;
@@ -237,4 +407,32 @@ export function validateChmod(mode: unknown): string {
     throw new Error('Permissions must be a 3 or 4 digit octal value (e.g. 0644 or 755)');
   }
   return mode.trim().padStart(4, '0');
+}
+
+export function validateQueueItem(raw: unknown): {
+  siteId: string;
+  pairId?: string;
+  pairLabel?: string;
+  direction: 'upload' | 'download';
+  relativePath: string;
+  targetRelativePath?: string;
+} {
+  if (!raw || typeof raw !== 'object') throw new Error('Invalid queue item');
+  const item = raw as Record<string, unknown>;
+  const siteId = validateId(item.siteId);
+  const pairId = item.pairId !== undefined && item.pairId !== '' ? validateId(item.pairId) : undefined;
+  const pairLabel =
+    typeof item.pairLabel === 'string' && !containsControlChars(item.pairLabel)
+      ? item.pairLabel.trim().slice(0, 64)
+      : undefined;
+  if (item.direction !== 'upload' && item.direction !== 'download') {
+    throw new Error('Only upload and download directions may be enqueued directly');
+  }
+  const relativePath = toRelativePosix(String(item.relativePath ?? ''));
+  if (!relativePath) throw new Error('Relative path is required');
+  const targetRelativePath =
+    item.targetRelativePath !== undefined && item.targetRelativePath !== ''
+      ? toRelativePosix(String(item.targetRelativePath))
+      : undefined;
+  return { siteId, pairId, pairLabel, direction: item.direction, relativePath, targetRelativePath };
 }

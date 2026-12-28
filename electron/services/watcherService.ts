@@ -4,6 +4,22 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import type { SiteConfig, WatchEventPayload } from '../types';
 import { IgnoreMatcher } from './ignoreMatcher';
 
+function matchRoot(roots: Array<{ root: string; matcher: IgnoreMatcher }>, filePath: string): {
+  root: string;
+  matcher: IgnoreMatcher;
+  rel: string;
+} | null {
+  const absFile = path.resolve(filePath);
+  for (const item of roots) {
+    const rel = path.relative(item.root, absFile);
+    if (!rel) return { ...item, rel: '' };
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return { ...item, rel: rel.replace(/\\/g, '/') };
+    }
+  }
+  return null;
+}
+
 export class WatcherService {
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly pending = new Map<string, Set<string>>();
@@ -18,36 +34,39 @@ export class WatcherService {
     this.unwatchSite(site.id);
     if (!site.autoWatch) return;
 
-    const roots =
+    const pairRoots =
       Array.isArray(site.folderPairs) && site.folderPairs.length > 0
-        ? site.folderPairs.filter((p) => p.enabled && p.localPath && fs.existsSync(p.localPath)).map((p) => p.localPath)
+        ? site.folderPairs
+            .filter((p) => p.enabled && p.localPath && fs.existsSync(p.localPath))
+            .map((p) => path.resolve(p.localPath))
         : [];
-    if (roots.length === 0) return;
+    if (pairRoots.length === 0) return;
 
-    const primaryRoot = roots[0];
-    const matcher = IgnoreMatcher.fromLocalRoot(primaryRoot, {
-      respectGitignore: site.respectGitignore,
-      customIgnores: site.customIgnores,
-      protectSensitive: site.protectSensitive,
-    });
+    const rootConfigs = pairRoots.map((root) => ({
+      root,
+      matcher: IgnoreMatcher.fromLocalRoot(root, {
+        respectGitignore: site.respectGitignore,
+        customIgnores: site.customIgnores,
+        protectSensitive: site.protectSensitive,
+      }),
+    }));
 
-    const watcher = chokidar.watch(roots, {
+    const watcher = chokidar.watch(pairRoots, {
       ignoreInitial: true,
+      followSymlinks: false,
       awaitWriteFinish: { stabilityThreshold: 250, pollInterval: 100 },
       ignored: (filePath: string) => {
-        const matchedRoot = roots.find((r) => filePath.startsWith(r)) ?? primaryRoot;
-        const rel = path.relative(matchedRoot, filePath).replace(/\\/g, '/');
-        if (!rel) return false;
-        return matcher.isIgnored(rel);
+        const hit = matchRoot(rootConfigs, filePath);
+        if (!hit || !hit.rel) return false;
+        return hit.matcher.isIgnored(hit.rel);
       },
     });
 
     const handleEvent = (filePath: string) => {
-      const matchedRoot = roots.find((r) => filePath.startsWith(r)) ?? primaryRoot;
-      const rel = path.relative(matchedRoot, filePath).replace(/\\/g, '/');
-      if (!rel || matcher.isIgnored(rel)) return;
+      const hit = matchRoot(rootConfigs, filePath);
+      if (!hit || !hit.rel || hit.matcher.isIgnored(hit.rel)) return;
       if (!this.pending.has(site.id)) this.pending.set(site.id, new Set());
-      this.pending.get(site.id)!.add(rel);
+      this.pending.get(site.id)!.add(hit.rel);
 
       const prevTimer = this.timers.get(site.id);
       if (prevTimer) clearTimeout(prevTimer);
@@ -58,7 +77,7 @@ export class WatcherService {
           const set = this.pending.get(site.id);
           const count = set?.size ?? 0;
           this.pending.delete(site.id);
-          this.onChange?.({ siteId: site.id, changedCount: count, lastPath: rel });
+          this.onChange?.({ siteId: site.id, changedCount: count, lastPath: hit.rel });
         }, 700),
       );
     };

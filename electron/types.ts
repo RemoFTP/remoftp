@@ -221,6 +221,7 @@ export interface SyncPlanRequest {
   dryRun?: boolean;
   includeSensitive?: boolean;
   updateDeployedCommit?: boolean;
+  confirmProd?: boolean;
 }
 
 export interface SyncPlanItem {
@@ -343,6 +344,8 @@ export interface ConsoleLogEntry {
 export interface SnapshotRecord {
   id: string;
   siteId: string;
+  pairId?: string;
+  remotePath?: string;
   relativePath: string;
   action: 'overwrite' | 'delete-remote';
   size: number;
