@@ -22,8 +22,21 @@ import type { LocalEntry, RemoteEntry } from '../types/api';
 import { formatBytes, formatTime } from '../utils/format';
 
 export function DualExplorer() {
-  const { prefs, sites, activeSiteId, connections, scans, connectSite, openDiff, setDock, pushToast } = useAppStore();
+  const {
+    prefs,
+    sites,
+    activeSiteId,
+    connections,
+    scans,
+    connectSite,
+    saveFolderPairs,
+    scanSite,
+    openDiff,
+    setDock,
+    pushToast,
+  } = useAppStore();
   const t = getDict(prefs.language);
+  const isFa = prefs.language === 'fa';
 
   const site = sites.find((s) => s.id === activeSiteId);
   const conn = activeSiteId ? connections[activeSiteId] : undefined;
@@ -192,6 +205,42 @@ export function DualExplorer() {
           >
             <Link2 className="h-3.5 w-3.5" />
             {t.explorer.syncedBrowsing}
+          </button>
+
+          <button
+            onClick={async () => {
+              const absLocal = localRel
+                ? `${site.localRoot.replace(/[\\/]+$/, '')}\\${localRel.replace(/\//g, '\\')}`
+                : site.localRoot;
+              if (!absLocal) {
+                pushToast('warn', isFa ? 'ابتدا مسیر پروژه را در تنظیمات هاست ثبت کن.' : 'Set a local project root first.');
+                return;
+              }
+              const label =
+                localRel.split('/').filter(Boolean).pop() ||
+                remoteDir.split('/').filter(Boolean).pop() ||
+                'Folder';
+              const existing = site.folderPairs ?? [];
+              if (existing.some((p) => p.localPath === absLocal && p.remotePath === remoteDir)) {
+                pushToast('info', isFa ? 'این دو پوشه قبلاً جفت شده‌اند.' : 'These folders are already paired.');
+                return;
+              }
+              await saveFolderPairs(site.id, [
+                ...existing,
+                {
+                  id: `pair_${Date.now().toString(36)}`,
+                  label,
+                  localPath: absLocal,
+                  remotePath: remoteDir,
+                  enabled: true,
+                },
+              ]);
+              await scanSite(site.id, false);
+            }}
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            {isFa ? 'جفت‌کردن همین دو پوشه برای سینک' : 'Pair These Folders'}
           </button>
         </div>
 
@@ -443,6 +492,15 @@ export function DualExplorer() {
             </div>
           )}
         </section>
+      </div>
+
+      {/* Clear color legend */}
+      <div className="flex flex-wrap items-center gap-4 px-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-violet-400" /> {isFa ? 'کامیت شده (آپلود نشده)' : 'Committed'}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-400" /> {isFa ? 'تغییر روی کامپیوتر' : 'Changed locally'}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-400" /> {isFa ? 'جدید روی کامپیوتر' : 'New local'}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-sky-400" /> {isFa ? 'جدیدتر روی هاست' : 'Newer on host'}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-400" /> {isFa ? 'تداخل دوطرفه' : 'Conflict'}</span>
       </div>
 
       {/* CHMOD Modal */}

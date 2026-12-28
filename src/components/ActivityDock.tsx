@@ -14,6 +14,7 @@ import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { SnapshotRecord } from '../types/api';
 import { formatBytes, formatSpeed, formatTime } from '../utils/format';
+import { describeTransferStatus } from '../utils/humanStatus';
 
 function SpeedSparkline({ values }: { values: number[] }) {
   const max = Math.max(1024, ...values);
@@ -126,14 +127,23 @@ export function ActivityDock() {
                     return (
                       <div key={job.id} className="flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-xs" style={{ background: 'var(--bg-surface-2)' }}>
                         <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-indigo-300">
-                          {job.direction}
+                          {job.direction === 'upload'
+                            ? prefs.language === 'fa' ? 'آپلود' : 'UP'
+                            : job.direction === 'download'
+                              ? prefs.language === 'fa' ? 'دانلود' : 'DOWN'
+                              : job.direction}
                         </span>
+                        {job.pairLabel && (
+                          <span className="hidden rounded bg-white/10 px-1.5 py-0.5 text-[9px] sm:inline">
+                            {job.pairLabel}
+                          </span>
+                        )}
                         <span className="font-mono-code flex-1 truncate">{job.relativePath}</span>
                         <div className="h-1.5 w-24 overflow-hidden rounded-full bg-white/10">
                           <div className="h-full bg-gradient-to-r from-indigo-500 to-cyan-400" style={{ width: `${job.status === 'running' ? Math.max(8, pct) : pct}%` }} />
                         </div>
-                        <span className="font-mono-code w-16 text-right text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          {job.status === 'running' ? formatSpeed(job.speedBps) : job.status}
+                        <span className="font-mono-code w-20 text-right text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {job.status === 'running' ? formatSpeed(job.speedBps) : describeTransferStatus(job.status, prefs.language)}
                         </span>
                         <button onClick={() => void window.remoAPI.queue.cancel(job.id)} className="opacity-60 hover:opacity-100">
                           <X className="h-3 w-3" />
@@ -163,14 +173,19 @@ export function ActivityDock() {
                     <div key={job.id} className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs" style={{ background: 'var(--bg-surface-2)' }}>
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
                             job.status === 'completed'
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : 'bg-rose-500/20 text-rose-300'
                           }`}
                         >
-                          {job.status}
+                          {describeTransferStatus(job.status, prefs.language)}
                         </span>
+                        {job.pairLabel && (
+                          <span className="hidden rounded bg-white/10 px-1.5 py-0.5 text-[9px] sm:inline">
+                            {job.pairLabel}
+                          </span>
+                        )}
                         <span className="font-mono-code truncate">{job.relativePath}</span>
                       </div>
                       <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { AuthMethod, ConflictPolicy, EnvironmentTag, Protocol, SiteInput } from '../types';
+import type { AuthMethod, ConflictPolicy, EnvironmentTag, FolderPair, Protocol, SiteInput } from '../types';
 
 const ALLOWED_PROTOCOLS = new Set<Protocol>(['ftp', 'ftps-explicit', 'ftps-implicit', 'sftp']);
 const ALLOWED_AUTH = new Set<AuthMethod>(['password', 'ssh-key', 'ssh-agent']);
@@ -144,6 +144,32 @@ export function validateSiteInput(raw: unknown): SiteInput {
         .slice(0, 100)
     : [];
 
+  const folderPairs: FolderPair[] = Array.isArray(s.folderPairs)
+    ? s.folderPairs
+        .slice(0, 50)
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .map((p, idx) => {
+          const id =
+            typeof p.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.id)
+              ? p.id
+              : `pair_${idx + 1}`;
+          const localPath = typeof p.localPath === 'string' ? p.localPath.trim() : '';
+          if (containsControlChars(localPath)) throw new Error('Invalid local path in folder pair');
+          const remotePath = sanitizeRemotePath(typeof p.remotePath === 'string' ? p.remotePath : '/');
+          const labelRaw = typeof p.label === 'string' && !containsControlChars(p.label) ? p.label.trim().slice(0, 64) : '';
+          const fallbackLabel = path.basename(localPath) || path.posix.basename(remotePath) || `Folder ${idx + 1}`;
+          return {
+            id,
+            label: labelRaw || fallbackLabel,
+            localPath,
+            remotePath,
+            enabled: p.enabled !== false,
+            lastSyncedAt: typeof p.lastSyncedAt === 'string' ? p.lastSyncedAt : undefined,
+          };
+        })
+        .filter((p) => p.localPath.length > 0)
+    : [];
+
   return {
     id: typeof s.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(s.id) ? s.id : undefined,
     name,
@@ -159,6 +185,7 @@ export function validateSiteInput(raw: unknown): SiteInput {
         : undefined,
     localRoot,
     remoteRoot,
+    folderPairs,
     environment,
     defaultConflictPolicy,
     autoWatch: Boolean(s.autoWatch),

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { IgnoreMatcher } from '../electron/services/ignoreMatcher';
 import {
   buildSyncPlan,
   computeSyncComparison,
   resolveDuplicateAction,
+  runPairsScan,
 } from '../electron/services/syncEngine';
 import type { SiteConfig } from '../electron/types';
 
@@ -19,6 +23,7 @@ const site: SiteConfig = {
   authMethod: 'password',
   localRoot: '/proj',
   remoteRoot: '/public_html',
+  folderPairs: [],
   environment: 'dev',
   defaultConflictPolicy: 'newer',
   autoWatch: false,
@@ -97,4 +102,60 @@ test('computeSyncComparison adjusts server clock offset and blocks sensitive fil
   // Mirror plan deletes extra remote file
   const mirrorPlan = buildSyncPlan(scan, 'mirror', 'overwrite');
   assert.equal(mirrorPlan.items.find((i) => i.relativePath === 'extra.txt')?.action, 'delete-remote');
+});
+
+test('runPairsScan refuses to scan whole host when no folderPairs exist and scopes scans strictly to pairs', async () => {
+  let remoteCalls = 0;
+  const emptyRes = await runPairsScan({
+    site,
+    remoteConnected: true,
+    baseline: {},
+    listRemoteRecursive: async () => {
+      remoteCalls++;
+      return [];
+    },
+  });
+  assert.equal(emptyRes.needsPairSelection, true);
+  assert.equal(remoteCalls, 0, 'Must NEVER scan entire remote host when no folder pairs are defined');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'remoftp-pairs-'));
+  try {
+    const p1 = path.join(tmp, 'theme');
+    const p2 = path.join(tmp, 'api');
+    fs.mkdirSync(p1, { recursive: true });
+    fs.mkdirSync(p2, { recursive: true });
+    fs.writeFileSync(path.join(p1, 'style.css'), 'body{}');
+    fs.writeFileSync(path.join(p2, 'index.php'), '<?php');
+
+    const requestedDirs: string[] = [];
+    const pairedSite: SiteConfig = {
+      ...site,
+      clockOffsetSeconds: 0,
+      folderPairs: [
+        { id: 'pair_theme', label: 'Theme', localPath: p1, remotePath: '/public_html/theme', enabled: true },
+        { id: 'pair_api', label: 'API', localPath: p2, remotePath: '/public_html/api', enabled: false },
+      ],
+    };
+
+    const res = await runPairsScan({
+      site: pairedSite,
+      remoteConnected: true,
+      baseline: {},
+      listRemoteRecursive: async (dir) => {
+        requestedDirs.push(dir);
+        return [];
+      },
+    });
+    assert.deepEqual(requestedDirs, ['/public_html/theme'], 'Only enabled pairs should be scanned');
+    assert.equal(res.pairSummaries.length, 2);
+    assert.equal(res.pairSummaries[0].totalChanged, 1);
+    assert.equal(res.pairSummaries[1].scanned, false);
+
+    // Pair-scoped sync plan isolates strictly to requested pairId
+    const plan = buildSyncPlan(res, 'push', 'newer', { pairIds: ['pair_theme'] });
+    assert.equal(plan.items.length, 1);
+    assert.equal(plan.items[0].pairId, 'pair_theme');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

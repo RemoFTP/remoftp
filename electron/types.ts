@@ -13,6 +13,15 @@ export type SyncMode = 'push' | 'pull' | 'committed' | 'mirror' | 'two-way';
 export type Language = 'en' | 'fa';
 export type ThemeMode = 'dark' | 'light';
 
+export interface FolderPair {
+  id: string;
+  label: string;
+  localPath: string;
+  remotePath: string;
+  enabled: boolean;
+  lastSyncedAt?: string;
+}
+
 export interface SiteConfig {
   id: string;
   name: string;
@@ -25,6 +34,7 @@ export interface SiteConfig {
   privateKeyPath?: string;
   localRoot: string;
   remoteRoot: string;
+  folderPairs: FolderPair[];
   environment: EnvironmentTag;
   defaultConflictPolicy: ConflictPolicy;
   autoWatch: boolean;
@@ -131,6 +141,8 @@ export type SyncItemStatus =
 export type SyncAction = 'upload' | 'download' | 'delete-remote' | 'delete-local' | 'skip' | 'rename-upload' | 'ask';
 
 export interface SyncItem {
+  pairId?: string;
+  pairLabel?: string;
   relativePath: string;
   folder: string;
   status: SyncItemStatus;
@@ -143,6 +155,26 @@ export interface SyncItem {
   remoteMtime?: number; // adjusted for clockOffset
   recommendedAction: SyncAction;
   reason: string;
+}
+
+export interface PairScanSummary {
+  pairId: string;
+  label: string;
+  localPath: string;
+  remotePath: string;
+  enabled: boolean;
+  scanned: boolean;
+  error?: string;
+  localExists: boolean;
+  totalChanged: number;
+  committedUnsynced: number;
+  localModified: number;
+  localNew: number;
+  remoteChanged: number;
+  conflicts: number;
+  deleted: number;
+  sensitiveBlocked: number;
+  lastSyncedAt?: string;
 }
 
 export interface FolderSummary {
@@ -161,10 +193,13 @@ export interface SyncScanResult {
   scannedAt: string;
   remoteConnected: boolean;
   remoteError?: string;
+  needsPairSelection?: boolean;
+  scannedPairsOnly?: boolean;
   clockOffsetSeconds: number;
   git: GitStatusReport;
   items: SyncItem[];
   folders: FolderSummary[];
+  pairSummaries: PairScanSummary[];
   counts: {
     totalChanged: number;
     committedUnsynced: number;
@@ -181,6 +216,7 @@ export interface SyncPlanRequest {
   siteId: string;
   mode: SyncMode;
   policy: ConflictPolicy;
+  pairIds?: string[];
   selectedPaths?: string[];
   dryRun?: boolean;
   includeSensitive?: boolean;
@@ -188,6 +224,8 @@ export interface SyncPlanRequest {
 }
 
 export interface SyncPlanItem {
+  pairId?: string;
+  pairLabel?: string;
   relativePath: string;
   action: SyncAction;
   status: SyncItemStatus;
@@ -218,6 +256,8 @@ export interface TransferJob {
   id: string;
   siteId: string;
   siteName: string;
+  pairId?: string;
+  pairLabel?: string;
   direction: 'upload' | 'download' | 'delete-remote' | 'delete-local';
   relativePath: string;
   localPath: string;

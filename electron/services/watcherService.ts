@@ -16,26 +16,35 @@ export class WatcherService {
 
   watchSite(site: SiteConfig): void {
     this.unwatchSite(site.id);
-    if (!site.autoWatch || !site.localRoot || !fs.existsSync(site.localRoot)) return;
+    if (!site.autoWatch) return;
 
-    const matcher = IgnoreMatcher.fromLocalRoot(site.localRoot, {
+    const roots =
+      Array.isArray(site.folderPairs) && site.folderPairs.length > 0
+        ? site.folderPairs.filter((p) => p.enabled && p.localPath && fs.existsSync(p.localPath)).map((p) => p.localPath)
+        : [];
+    if (roots.length === 0) return;
+
+    const primaryRoot = roots[0];
+    const matcher = IgnoreMatcher.fromLocalRoot(primaryRoot, {
       respectGitignore: site.respectGitignore,
       customIgnores: site.customIgnores,
       protectSensitive: site.protectSensitive,
     });
 
-    const watcher = chokidar.watch(site.localRoot, {
+    const watcher = chokidar.watch(roots, {
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 250, pollInterval: 100 },
       ignored: (filePath: string) => {
-        const rel = path.relative(site.localRoot, filePath).replace(/\\/g, '/');
+        const matchedRoot = roots.find((r) => filePath.startsWith(r)) ?? primaryRoot;
+        const rel = path.relative(matchedRoot, filePath).replace(/\\/g, '/');
         if (!rel) return false;
         return matcher.isIgnored(rel);
       },
     });
 
     const handleEvent = (filePath: string) => {
-      const rel = path.relative(site.localRoot, filePath).replace(/\\/g, '/');
+      const matchedRoot = roots.find((r) => filePath.startsWith(r)) ?? primaryRoot;
+      const rel = path.relative(matchedRoot, filePath).replace(/\\/g, '/');
       if (!rel || matcher.isIgnored(rel)) return;
       if (!this.pending.has(site.id)) this.pending.set(site.id, new Set());
       this.pending.get(site.id)!.add(rel);

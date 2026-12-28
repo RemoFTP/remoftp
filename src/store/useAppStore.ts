@@ -5,6 +5,7 @@ import type {
   ConnectionStatus,
   ConsoleLogEntry,
   DiffResult,
+  FolderPair,
   LiveEditSession,
   SecurityStatus,
   SiteConfig,
@@ -63,7 +64,8 @@ interface AppState {
   setDock: (open: boolean, tab?: AppState['dockTab']) => void;
   toggleTheme: () => Promise<void>;
   toggleLanguage: () => Promise<void>;
-  scanSite: (siteId: string, connectIfNeeded?: boolean) => Promise<void>;
+  scanSite: (siteId: string, connectIfNeeded?: boolean, pairIds?: string[]) => Promise<void>;
+  saveFolderPairs: (siteId: string, pairs: FolderPair[]) => Promise<void>;
   connectSite: (siteId: string) => Promise<void>;
   disconnectSite: (siteId: string) => Promise<void>;
   openSiteModal: (site?: SiteConfig | null) => void;
@@ -71,7 +73,7 @@ interface AppState {
   setSecurityModalOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setImportModalOpen: (open: boolean) => void;
-  openDiff: (siteId: string, relativePath: string, compareWith?: 'remote' | 'git') => Promise<void>;
+  openDiff: (siteId: string, relativePath: string, compareWith?: 'remote' | 'git', pairId?: string) => Promise<void>;
   closeDiff: () => void;
   respondTrustPrompt: (accepted: boolean) => Promise<void>;
   requestProdGuard: (req: SyncPlanRequest, summary: string) => void;
@@ -240,10 +242,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ prefs: updated });
   },
 
-  async scanSite(siteId, connectIfNeeded = false) {
+  async scanSite(siteId, connectIfNeeded = false, pairIds) {
     set((s) => ({ scanningSites: { ...s.scanningSites, [siteId]: true } }));
     try {
-      const result = await window.remoAPI.sync.scan(siteId, connectIfNeeded);
+      const result = await window.remoAPI.sync.scan(siteId, connectIfNeeded, pairIds);
       set((s) => ({ scans: { ...s.scans, [siteId]: result } }));
       if (result.remoteError && connectIfNeeded) {
         get().pushToast('warn', result.remoteError);
@@ -255,12 +257,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async saveFolderPairs(siteId, pairs) {
+    try {
+      const updated = await window.remoAPI.sites.savePairs(siteId, pairs);
+      set((s) => ({
+        sites: s.sites.map((x) => (x.id === siteId ? updated : x)),
+      }));
+      get().pushToast(
+        'success',
+        get().prefs.language === 'fa'
+          ? 'جفت‌های پوشه ذخیره شدند.'
+          : 'Folder pairs saved.',
+      );
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
   async connectSite(siteId) {
     try {
       const st = await window.remoAPI.conn.connect(siteId);
       set((s) => ({ connections: { ...s.connections, [siteId]: st } }));
-      get().pushToast('success', `${get().prefs.language === 'fa' ? 'متصل شد به' : 'Connected to'} ${st.host}`);
-      await get().scanSite(siteId, false);
+      const site = get().sites.find((x) => x.id === siteId);
+      const hasPairs = Boolean(site?.folderPairs && site.folderPairs.length > 0);
+      get().pushToast(
+        'success',
+        get().prefs.language === 'fa'
+          ? hasPairs
+            ? `متصل شد به ${st.host} — در حال بررسی پوشه‌های انتخاب‌شده…`
+            : `متصل شد به ${st.host} — حالا پوشه‌هایی که می‌خواهی سینک شوند را انتخاب کن.`
+          : hasPairs
+            ? `Connected to ${st.host} — scanning selected folder pairs…`
+            : `Connected to ${st.host} — pick which folders to sync.`,
+      );
+      if (hasPairs) {
+        await get().scanSite(siteId, false);
+      }
     } catch (err) {
       get().pushToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -277,10 +309,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setImportModalOpen: (open) => set({ importModalOpen: open }),
 
-  async openDiff(siteId, relativePath, compareWith = 'remote') {
+  async openDiff(siteId, relativePath, compareWith = 'remote', pairId) {
     set({ diffModal: { open: true, loading: true, data: null, relativePath } });
     try {
-      const data = await window.remoAPI.diff.compare(siteId, relativePath, compareWith);
+      const data = await window.remoAPI.diff.compare(siteId, relativePath, compareWith, pairId);
       set({ diffModal: { open: true, loading: false, data, relativePath } });
     } catch (err) {
       set({

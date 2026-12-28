@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   ConflictPolicy,
+  FolderPair,
   FolderSummary,
+  PairScanSummary,
   RemoteEntry,
   SiteConfig,
   SyncAction,
@@ -363,6 +365,7 @@ export function computeSyncComparison(params: {
     git,
     items,
     folders,
+    pairSummaries: [],
     counts,
   };
 }
@@ -371,9 +374,10 @@ export function buildSyncPlan(
   scan: SyncScanResult,
   mode: SyncMode,
   policy: ConflictPolicy,
-  opts: { selectedPaths?: string[]; dryRun?: boolean; includeSensitive?: boolean } = {},
+  opts: { pairIds?: string[]; selectedPaths?: string[]; dryRun?: boolean; includeSensitive?: boolean } = {},
 ): SyncPlanResult {
-  const selectedSet = opts.selectedPaths ? new Set(opts.selectedPaths) : null;
+  const pairSet = opts.pairIds && opts.pairIds.length > 0 ? new Set(opts.pairIds) : null;
+  const selectedSet = opts.selectedPaths && opts.selectedPaths.length > 0 ? new Set(opts.selectedPaths) : null;
   const planItems: SyncPlanItem[] = [];
   const stats: SyncPlanResult['stats'] = {
     uploads: 0,
@@ -385,7 +389,9 @@ export function buildSyncPlan(
   };
 
   for (const item of scan.items) {
-    if (selectedSet && !selectedSet.has(item.relativePath)) continue;
+    if (pairSet && (!item.pairId || !pairSet.has(item.pairId))) continue;
+    const itemKey = item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath;
+    if (selectedSet && !selectedSet.has(itemKey) && !selectedSet.has(item.relativePath)) continue;
 
     let action: SyncAction = 'skip';
     let reason = item.reason;
@@ -501,6 +507,8 @@ export function buildSyncPlan(
     else stats.skips++;
 
     planItems.push({
+      pairId: item.pairId,
+      pairLabel: item.pairLabel,
       relativePath: item.relativePath,
       action,
       status: item.status,
@@ -519,6 +527,253 @@ export function buildSyncPlan(
     dryRun: Boolean(opts.dryRun),
     items: planItems,
     stats,
+  };
+}
+
+export async function runPairsScan(params: {
+  site: SiteConfig;
+  pairIds?: string[];
+  listRemoteRecursive: (remoteDir: string) => Promise<RemoteEntry[]>;
+  remoteConnected: boolean;
+  remoteError?: string;
+  baseline: Record<string, FileSignature>;
+}): Promise<SyncScanResult> {
+  const { site, pairIds, listRemoteRecursive, remoteConnected, remoteError, baseline } = params;
+  const allPairs: FolderPair[] = Array.isArray(site.folderPairs) ? site.folderPairs : [];
+
+  // CRITICAL: Never blindly scan the entire FTP root before user picks folder pairs!
+  if (allPairs.length === 0) {
+    const emptyGit = site.localRoot
+      ? await inspectGitStatus(site.localRoot, site.lastDeployedCommit)
+      : {
+          isRepo: false,
+          commitsBehindDeploy: 0,
+          committedUnsynced: [],
+          modified: [],
+          staged: [],
+          untracked: [],
+          deleted: [],
+          fileStates: {},
+        };
+    return {
+      siteId: site.id,
+      scannedAt: new Date().toISOString(),
+      remoteConnected,
+      remoteError,
+      needsPairSelection: true,
+      scannedPairsOnly: true,
+      clockOffsetSeconds: site.clockOffsetSeconds ?? 0,
+      git: emptyGit,
+      items: [],
+      folders: [],
+      pairSummaries: [],
+      counts: {
+        totalChanged: 0,
+        committedUnsynced: 0,
+        localModified: 0,
+        localNew: 0,
+        remoteChanged: 0,
+        conflicts: 0,
+        deleted: 0,
+        sensitiveBlocked: 0,
+      },
+    };
+  }
+
+  const filterSet = pairIds && pairIds.length > 0 ? new Set(pairIds) : null;
+  const targetPairs = allPairs.filter((p) => (filterSet ? filterSet.has(p.id) : p.enabled));
+
+  const mergedItems: SyncItem[] = [];
+  const pairSummaries: PairScanSummary[] = [];
+  let combinedGit: SyncScanResult['git'] = {
+    isRepo: false,
+    commitsBehindDeploy: 0,
+    committedUnsynced: [],
+    modified: [],
+    staged: [],
+    untracked: [],
+    deleted: [],
+    fileStates: {},
+  };
+
+  for (const pair of allPairs) {
+    const shouldScan = targetPairs.some((t) => t.id === pair.id);
+    const localExists = Boolean(pair.localPath && fs.existsSync(pair.localPath));
+
+    if (!shouldScan) {
+      pairSummaries.push({
+        pairId: pair.id,
+        label: pair.label,
+        localPath: pair.localPath,
+        remotePath: pair.remotePath,
+        enabled: pair.enabled,
+        scanned: false,
+        localExists,
+        totalChanged: 0,
+        committedUnsynced: 0,
+        localModified: 0,
+        localNew: 0,
+        remoteChanged: 0,
+        conflicts: 0,
+        deleted: 0,
+        sensitiveBlocked: 0,
+        lastSyncedAt: pair.lastSyncedAt,
+      });
+      continue;
+    }
+
+    const matcher = IgnoreMatcher.fromLocalRoot(pair.localPath, {
+      respectGitignore: site.respectGitignore,
+      customIgnores: site.customIgnores,
+      protectSensitive: site.protectSensitive,
+    });
+    const localFiles = localExists ? walkLocalProject(pair.localPath, matcher) : [];
+    const git = localExists ? await inspectGitStatus(pair.localPath, site.lastDeployedCommit) : combinedGit;
+    if (git.isRepo && !combinedGit.isRepo) combinedGit = git;
+
+    let remoteEntries: RemoteEntry[] | null = null;
+    let pairRemoteConnected = false;
+    let pairError: string | undefined;
+
+    if (remoteConnected) {
+      try {
+        remoteEntries = await listRemoteRecursive(pair.remotePath);
+        pairRemoteConnected = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Missing remote folder is fine (will be created on first upload!)
+        if (/not found|no such file|550|does not exist/i.test(msg)) {
+          remoteEntries = [];
+          pairRemoteConnected = true;
+        } else {
+          pairError = msg;
+        }
+      }
+    }
+
+    // Map baseline keys strictly to this pair (`${pair.id}:${rel}`)
+    const scopedBaseline: Record<string, FileSignature> = {};
+    const prefix = `${pair.id}:`;
+    for (const [k, v] of Object.entries(baseline)) {
+      if (k.startsWith(prefix)) scopedBaseline[k.slice(prefix.length)] = v;
+    }
+
+    const virtualSite: SiteConfig = {
+      ...site,
+      localRoot: pair.localPath,
+      remoteRoot: sanitizeRemotePath(pair.remotePath),
+    };
+    const sub = computeSyncComparison({
+      site: virtualSite,
+      localFiles,
+      remoteEntries,
+      remoteConnected: pairRemoteConnected,
+      remoteError: pairError,
+      git,
+      baseline: scopedBaseline,
+      matcher,
+    });
+
+    for (const item of sub.items) {
+      mergedItems.push({
+        ...item,
+        pairId: pair.id,
+        pairLabel: pair.label,
+      });
+    }
+
+    pairSummaries.push({
+      pairId: pair.id,
+      label: pair.label,
+      localPath: pair.localPath,
+      remotePath: pair.remotePath,
+      enabled: pair.enabled,
+      scanned: true,
+      error: pairError ?? (localExists ? undefined : 'Local folder not found'),
+      localExists,
+      totalChanged: sub.counts.totalChanged,
+      committedUnsynced: sub.counts.committedUnsynced,
+      localModified: sub.counts.localModified,
+      localNew: sub.counts.localNew,
+      remoteChanged: sub.counts.remoteChanged,
+      conflicts: sub.counts.conflicts,
+      deleted: sub.counts.deleted,
+      sensitiveBlocked: sub.counts.sensitiveBlocked,
+      lastSyncedAt: pair.lastSyncedAt,
+    });
+  }
+
+  const counts: SyncScanResult['counts'] = {
+    totalChanged: mergedItems.length,
+    committedUnsynced: 0,
+    localModified: 0,
+    localNew: 0,
+    remoteChanged: 0,
+    conflicts: 0,
+    deleted: 0,
+    sensitiveBlocked: 0,
+  };
+  const folderMap = new Map<string, FolderSummary>();
+  for (const item of mergedItems) {
+    if (item.sensitive) counts.sensitiveBlocked++;
+    const fKey = item.pairLabel ? `${item.pairLabel} / ${item.folder === '/' ? '' : item.folder}`.replace(/ \/ $/, '') : item.folder;
+    if (!folderMap.has(fKey)) {
+      folderMap.set(fKey, {
+        folder: fKey,
+        totalChanged: 0,
+        committedUnsynced: 0,
+        localModified: 0,
+        localNew: 0,
+        remoteChanged: 0,
+        conflicts: 0,
+        deleted: 0,
+      });
+    }
+    const f = folderMap.get(fKey)!;
+    f.totalChanged++;
+    switch (item.status) {
+      case 'committed-unsynced':
+        counts.committedUnsynced++;
+        f.committedUnsynced++;
+        break;
+      case 'local-modified':
+        counts.localModified++;
+        f.localModified++;
+        break;
+      case 'local-new':
+        counts.localNew++;
+        f.localNew++;
+        break;
+      case 'remote-new':
+      case 'remote-modified':
+        counts.remoteChanged++;
+        f.remoteChanged++;
+        break;
+      case 'conflict':
+        counts.conflicts++;
+        f.conflicts++;
+        break;
+      case 'local-deleted':
+      case 'remote-deleted':
+        counts.deleted++;
+        f.deleted++;
+        break;
+    }
+  }
+
+  return {
+    siteId: site.id,
+    scannedAt: new Date().toISOString(),
+    remoteConnected,
+    remoteError,
+    needsPairSelection: false,
+    scannedPairsOnly: true,
+    clockOffsetSeconds: site.clockOffsetSeconds ?? 0,
+    git: combinedGit,
+    items: mergedItems,
+    folders: Array.from(folderMap.values()).sort((a, b) => b.totalChanged - a.totalChanged),
+    pairSummaries,
+    counts,
   };
 }
 

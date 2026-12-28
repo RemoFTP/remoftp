@@ -144,7 +144,11 @@ export function Sidebar() {
                           />
                           <span className="truncate text-xs font-semibold">{site.name}</span>
                         </div>
-                        {changedCount > 0 ? (
+                        {site.folderPairs?.length === 0 ? (
+                          <span className="shrink-0 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-medium text-cyan-300">
+                            {prefs.language === 'fa' ? 'انتخاب پوشه' : 'Pick folders'}
+                          </span>
+                        ) : changedCount > 0 ? (
                           <span
                             className={`tabular-nums shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
                               committedCount > 0

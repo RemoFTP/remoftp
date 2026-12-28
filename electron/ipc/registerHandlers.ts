@@ -22,7 +22,7 @@ import { IgnoreMatcher } from '../services/ignoreMatcher';
 import type { LiveEditService } from '../services/liveEditService';
 import type { PoolManager } from '../services/poolManager';
 import type { SnapshotService } from '../services/snapshotService';
-import { buildSyncPlan, runSiteScan } from '../services/syncEngine';
+import { buildSyncPlan, runPairsScan } from '../services/syncEngine';
 import type { TransferQueue } from '../services/transferQueue';
 import type { WatcherService } from '../services/watcherService';
 import type {
@@ -176,6 +176,24 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     watcher.watchSite(saved);
     auditLog.record('info', 'site', `Saved host profile: ${saved.name}`, saved.id);
     return decorateSite(saved, vault);
+  });
+
+  ipcMain.handle('sites:savePairs', (_e, siteId: string, rawPairs: unknown) => {
+    requireUnlocked();
+    const safeId = validateId(siteId);
+    const site = configStore.getSite(safeId);
+    if (!site) throw new Error('Site not found');
+    const validated = validateSiteInput({
+      ...site,
+      folderPairs: Array.isArray(rawPairs) ? rawPairs : [],
+    });
+    const updated = configStore.patchSite(safeId, { folderPairs: validated.folderPairs });
+    if (updated) {
+      watcher.watchSite(updated);
+      auditLog.record('info', 'pairs', `Updated ${updated.folderPairs.length} folder pair(s) for ${updated.name}`, safeId);
+      return decorateSite(updated, vault);
+    }
+    throw new Error('Failed to update folder pairs');
   });
 
   ipcMain.handle('sites:delete', async (_e, id: string) => {
@@ -350,18 +368,17 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     return true;
   });
 
-  // --- Sync & Git Engine ---
-  ipcMain.handle('sync:scan', async (_e, siteId: string, connectIfNeeded = false) => {
+  // --- Sync & Git Engine (Strictly scoped to user-selected Folder Pairs!) ---
+  ipcMain.handle('sync:scan', async (_e, siteId: string, connectIfNeeded = false, pairIds?: string[]) => {
     requireUnlocked();
     const safeId = validateId(siteId);
     const site = configStore.getSite(safeId);
     if (!site) throw new Error('Site not found');
 
-    let remoteEntries = null;
     let remoteConnected = false;
     let remoteError: string | undefined;
 
-    if (connectIfNeeded) {
+    if (connectIfNeeded && site.folderPairs.length > 0) {
       try {
         await pool.connect(safeId);
       } catch (err) {
@@ -370,21 +387,18 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     }
 
     const client = pool.getConnectedClient(safeId);
-    if (client) {
-      try {
-        remoteEntries = await client.listRecursive(site.remoteRoot, 8);
-        remoteConnected = true;
-      } catch (err) {
-        remoteError = err instanceof Error ? err.message : String(err);
-      }
-    }
+    remoteConnected = Boolean(client);
 
-    const result = await runSiteScan({
+    const result = await runPairsScan({
       site,
-      remoteEntries,
+      pairIds: Array.isArray(pairIds) && pairIds.length > 0 ? pairIds.map(validateId) : undefined,
       remoteConnected,
       remoteError,
       baseline: configStore.getSyncState(safeId),
+      listRemoteRecursive: async (remoteDir: string) => {
+        if (!client) throw new Error('Not connected');
+        return client.listRecursive(sanitizeRemotePath(remoteDir), 8);
+      },
     });
     lastScans.set(safeId, result);
     return result;
@@ -395,6 +409,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     const scan = lastScans.get(validateId(req.siteId));
     if (!scan) throw new Error('Run a scan first before planning sync');
     return buildSyncPlan(scan, req.mode, req.policy, {
+      pairIds: req.pairIds,
       selectedPaths: req.selectedPaths,
       dryRun: req.dryRun,
       includeSensitive: req.includeSensitive,
@@ -407,6 +422,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     const scan = lastScans.get(safeId);
     if (!scan) throw new Error('Run a scan first');
     const plan = buildSyncPlan(scan, req.mode, req.policy, {
+      pairIds: req.pairIds,
       selectedPaths: req.selectedPaths,
       dryRun: false,
       includeSensitive: req.includeSensitive,
@@ -416,6 +432,8 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       .filter((i) => i.action === 'upload' || i.action === 'download' || i.action === 'delete-remote' || i.action === 'rename-upload')
       .map((i) => ({
         siteId: safeId,
+        pairId: i.pairId,
+        pairLabel: i.pairLabel,
         direction:
           i.action === 'rename-upload'
             ? ('upload' as const)
@@ -445,39 +463,58 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   });
 
   // --- Diff ---
-  ipcMain.handle('diff:compare', async (_e, siteId: string, relativePath: string, compareWith: 'remote' | 'git' = 'remote') => {
-    requireUnlocked();
-    const safeId = validateId(siteId);
-    const site = configStore.getSite(safeId);
-    if (!site) throw new Error('Site not found');
-    const safeRel = toRelativePosix(relativePath);
-    const localPath = resolveSafeLocalPath(site.localRoot, safeRel);
-    const localBuf = fs.existsSync(localPath) && fs.statSync(localPath).isFile() ? fs.readFileSync(localPath) : null;
+  ipcMain.handle(
+    'diff:compare',
+    async (_e, siteId: string, relativePath: string, compareWith: 'remote' | 'git' = 'remote', pairId?: string) => {
+      requireUnlocked();
+      const safeId = validateId(siteId);
+      const site = configStore.getSite(safeId);
+      if (!site) throw new Error('Site not found');
+      const pair = pairId ? site.folderPairs.find((p) => p.id === pairId) : undefined;
+      const baseLocal = pair ? pair.localPath : site.localRoot;
+      const baseRemote = pair ? pair.remotePath : site.remoteRoot;
+      const safeRel = toRelativePosix(relativePath);
+      const localPath = resolveSafeLocalPath(baseLocal, safeRel);
+      const localBuf = fs.existsSync(localPath) && fs.statSync(localPath).isFile() ? fs.readFileSync(localPath) : null;
 
-    if (compareWith === 'git') {
-      const headText = await getGitHeadFileContent(site.localRoot, safeRel);
-      const headBuf = headText !== null ? Buffer.from(headText, 'utf8') : null;
-      return buildTextDiff(safeRel, 'Git HEAD', 'Local Working Copy', headBuf, localBuf);
-    }
+      if (compareWith === 'git') {
+        const headText = await getGitHeadFileContent(baseLocal, safeRel);
+        const headBuf = headText !== null ? Buffer.from(headText, 'utf8') : null;
+        return buildTextDiff(safeRel, 'Git HEAD', 'Local Working Copy', headBuf, localBuf);
+      }
 
-    await pool.connect(safeId);
-    const client = pool.getConnectedClient(safeId);
-    if (!client) throw new Error('Connect to host first to compare with remote file');
-    let remoteBuf: Buffer | null = null;
-    try {
-      remoteBuf = await client.readBuffer(joinRemotePath(site.remoteRoot, safeRel));
-    } catch {
-      remoteBuf = null;
-    }
-    return buildTextDiff(safeRel, 'Remote Host', 'Local Computer', remoteBuf, localBuf);
-  });
+      await pool.connect(safeId);
+      const client = pool.getConnectedClient(safeId);
+      if (!client) throw new Error('Connect to host first to compare with remote file');
+      let remoteBuf: Buffer | null = null;
+      try {
+        remoteBuf = await client.readBuffer(joinRemotePath(baseRemote, safeRel));
+      } catch {
+        remoteBuf = null;
+      }
+      return buildTextDiff(safeRel, 'Remote Host', 'Local Computer', remoteBuf, localBuf);
+    },
+  );
 
   // --- Transfer Queue ---
   ipcMain.handle('queue:get', () => queue.getSnapshot());
-  ipcMain.handle('queue:enqueue', (_e, items: Array<{ siteId: string; direction: 'upload' | 'download'; relativePath: string; targetRelativePath?: string }>) => {
-    requireUnlocked();
-    return queue.enqueue(items);
-  });
+  ipcMain.handle(
+    'queue:enqueue',
+    (
+      _e,
+      items: Array<{
+        siteId: string;
+        pairId?: string;
+        pairLabel?: string;
+        direction: 'upload' | 'download';
+        relativePath: string;
+        targetRelativePath?: string;
+      }>,
+    ) => {
+      requireUnlocked();
+      return queue.enqueue(items);
+    },
+  );
   ipcMain.handle('queue:pause', () => { queue.pauseAll(); return true; });
   ipcMain.handle('queue:resume', () => { queue.resumeAll(); return true; });
   ipcMain.handle('queue:cancel', (_e, jobId: string) => { queue.cancelJob(validateId(jobId)); return true; });
@@ -534,6 +571,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         authMethod: 'password',
         localRoot: item.localRoot,
         remoteRoot: item.remoteRoot || '/',
+        folderPairs: [],
         environment: 'dev',
         defaultConflictPolicy: 'newer',
         autoWatch: false,

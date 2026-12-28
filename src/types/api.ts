@@ -8,6 +8,8 @@ export type {
   ThemeMode,
   SiteConfig,
   SiteInput,
+  FolderPair,
+  PairScanSummary,
   AppPreferences,
   RemoteEntry,
   LocalEntry,

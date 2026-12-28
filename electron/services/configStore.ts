@@ -74,12 +74,12 @@ export class ConfigStore {
   }
 
   listSites(): SiteConfig[] {
-    return this.data.sites.map((s) => ({ ...s }));
+    return this.data.sites.map((s) => ({ ...s, folderPairs: Array.isArray(s.folderPairs) ? s.folderPairs : [] }));
   }
 
   getSite(id: string): SiteConfig | undefined {
     const found = this.data.sites.find((s) => s.id === id);
-    return found ? { ...found } : undefined;
+    return found ? { ...found, folderPairs: Array.isArray(found.folderPairs) ? found.folderPairs : [] } : undefined;
   }
 
   upsertSite(input: SiteInput): SiteConfig {
@@ -118,7 +118,10 @@ export class ConfigStore {
     return { ...created };
   }
 
-  patchSite(id: string, patch: Partial<Pick<SiteConfig, 'lastDeployedCommit' | 'lastSyncedAt' | 'clockOffsetSeconds'>>): SiteConfig | undefined {
+  patchSite(
+    id: string,
+    patch: Partial<Pick<SiteConfig, 'lastDeployedCommit' | 'lastSyncedAt' | 'clockOffsetSeconds' | 'folderPairs'>>,
+  ): SiteConfig | undefined {
     const idx = this.data.sites.findIndex((s) => s.id === id);
     if (idx < 0) return undefined;
     this.data.sites[idx] = {

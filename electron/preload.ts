@@ -49,6 +49,8 @@ const api = {
   sites: {
     list: () => ipcRenderer.invoke('sites:list') as Promise<SiteConfig[]>,
     save: (input: SiteInput) => ipcRenderer.invoke('sites:save', input) as Promise<SiteConfig>,
+    savePairs: (siteId: string, pairs: SiteConfig['folderPairs']) =>
+      ipcRenderer.invoke('sites:savePairs', siteId, pairs) as Promise<SiteConfig>,
     delete: (id: string) => ipcRenderer.invoke('sites:delete', id) as Promise<boolean>,
   },
   conn: {
@@ -71,19 +73,28 @@ const api = {
     chmod: (siteId: string, remotePath: string, octal: string) => ipcRenderer.invoke('remote:chmod', siteId, remotePath, octal) as Promise<boolean>,
   },
   sync: {
-    scan: (siteId: string, connectIfNeeded?: boolean) => ipcRenderer.invoke('sync:scan', siteId, connectIfNeeded) as Promise<SyncScanResult>,
+    scan: (siteId: string, connectIfNeeded?: boolean, pairIds?: string[]) =>
+      ipcRenderer.invoke('sync:scan', siteId, connectIfNeeded, pairIds) as Promise<SyncScanResult>,
     plan: (req: SyncPlanRequest) => ipcRenderer.invoke('sync:plan', req) as Promise<SyncPlanResult>,
     execute: (req: SyncPlanRequest) => ipcRenderer.invoke('sync:execute', req) as Promise<{ plan: SyncPlanResult; queuedCount: number }>,
     markDeployed: (siteId: string, commitSha: string) => ipcRenderer.invoke('sync:markDeployed', siteId, commitSha) as Promise<SiteConfig | null>,
   },
   diff: {
-    compare: (siteId: string, relativePath: string, compareWith?: 'remote' | 'git') =>
-      ipcRenderer.invoke('diff:compare', siteId, relativePath, compareWith) as Promise<DiffResult>,
+    compare: (siteId: string, relativePath: string, compareWith?: 'remote' | 'git', pairId?: string) =>
+      ipcRenderer.invoke('diff:compare', siteId, relativePath, compareWith, pairId) as Promise<DiffResult>,
   },
   queue: {
     get: () => ipcRenderer.invoke('queue:get') as Promise<{ jobs: TransferJob[]; telemetry: TransferTelemetry }>,
-    enqueue: (items: Array<{ siteId: string; direction: 'upload' | 'download'; relativePath: string; targetRelativePath?: string }>) =>
-      ipcRenderer.invoke('queue:enqueue', items) as Promise<TransferJob[]>,
+    enqueue: (
+      items: Array<{
+        siteId: string;
+        pairId?: string;
+        pairLabel?: string;
+        direction: 'upload' | 'download';
+        relativePath: string;
+        targetRelativePath?: string;
+      }>,
+    ) => ipcRenderer.invoke('queue:enqueue', items) as Promise<TransferJob[]>,
     pause: () => ipcRenderer.invoke('queue:pause') as Promise<boolean>,
     resume: () => ipcRenderer.invoke('queue:resume') as Promise<boolean>,
     cancel: (jobId: string) => ipcRenderer.invoke('queue:cancel', jobId) as Promise<boolean>,

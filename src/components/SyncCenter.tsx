@@ -6,6 +6,7 @@ import {
   Eye,
   FileDiff,
   Folder,
+  FolderPlus,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -15,24 +16,13 @@ import {
 import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ConflictPolicy, SyncItem, SyncMode, SyncPlanResult } from '../types/api';
-import { formatBytes, formatTime } from '../utils/format';
+import { formatBytes } from '../utils/format';
+import { getHumanItemMeta } from '../utils/humanStatus';
 
 interface Props {
   initialFilter?: string;
   initialMode?: SyncMode;
 }
-
-const STATUS_BADGE: Record<SyncItem['status'], string> = {
-  'committed-unsynced': 'bg-violet-500/20 text-violet-300 border-violet-500/30',
-  'local-modified': 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-  'local-new': 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-  'remote-modified': 'bg-sky-500/20 text-sky-300 border-sky-500/30',
-  'remote-new': 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
-  conflict: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
-  'local-deleted': 'bg-slate-500/25 text-slate-300 border-slate-500/30',
-  'remote-deleted': 'bg-slate-500/25 text-slate-300 border-slate-500/30',
-  synced: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-};
 
 export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   const {
@@ -45,11 +35,13 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
     scanSite,
     connectSite,
     openDiff,
+    setActiveTab,
     setDock,
     pushToast,
     requestProdGuard,
   } = useAppStore();
   const t = getDict(prefs.language);
+  const isFa = prefs.language === 'fa';
 
   const site = sites.find((s) => s.id === activeSiteId);
   const scan = activeSiteId ? scans[activeSiteId] : undefined;
@@ -59,10 +51,13 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   const [mode, setMode] = useState<SyncMode>(initialMode ?? 'push');
   const [policy, setPolicy] = useState<ConflictPolicy>(site?.defaultConflictPolicy ?? 'newer');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [includeSensitive, setIncludeSensitive] = useState(false);
   const [markDeployedAfter, setMarkDeployedAfter] = useState(mode === 'committed');
   const [dryRunPlan, setDryRunPlan] = useState<SyncPlanResult | null>(null);
+
+  const itemKey = (item: SyncItem) =>
+    item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath;
 
   const filteredItems = useMemo(() => {
     const items = scan?.items ?? [];
@@ -78,11 +73,14 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
     });
   }, [scan, filter]);
 
-  const groupedByFolder = useMemo(() => {
+  const groupedByPairAndFolder = useMemo(() => {
     const map = new Map<string, SyncItem[]>();
     for (const item of filteredItems) {
-      if (!map.has(item.folder)) map.set(item.folder, []);
-      map.get(item.folder)!.push(item);
+      const groupName = item.pairLabel
+        ? `${item.pairLabel}${item.folder !== '/' ? ` / ${item.folder}` : ''}`
+        : item.folder;
+      if (!map.has(groupName)) map.set(groupName, []);
+      map.get(groupName)!.push(item);
     }
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [filteredItems]);
@@ -95,32 +93,57 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
     );
   }
 
-  const toggleItem = (rel: string) => {
+  if (!site.folderPairs || site.folderPairs.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-8 animate-remo-in">
+        <div className="card-elevated max-w-md rounded-2xl p-7 text-center">
+          <FolderPlus className="mx-auto mb-3 h-10 w-10 text-cyan-400" />
+          <h2 className="text-base font-bold">
+            {isFa ? 'ابتدا پوشه‌های سینک را مشخص کن' : 'Pick folder pairs first'}
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            {isFa
+              ? 'برای جلوگیری از اسکن کل هاست، ابتدا در صفحه «نمای کلی» مشخص کن کدام پوشه‌های کامپیوتر با کدام پوشه‌های هاست همگام شوند.'
+              : 'To avoid scanning the entire host, open Overview first and map the specific folders you want to sync.'}
+          </p>
+          <button
+            onClick={() => setActiveTab('overview')}
+            className="mt-5 rounded-xl bg-indigo-500 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
+          >
+            {isFa ? 'رفتن به انتخاب پوشه‌ها' : 'Go to Folder Picker'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const toggleItem = (key: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(rel)) next.delete(rel);
-      else next.add(rel);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
 
-  const toggleFolderSelect = (items: SyncItem[]) => {
+  const toggleGroupSelect = (items: SyncItem[]) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      const allSelected = items.every((i) => next.has(i.relativePath));
+      const allSelected = items.every((i) => next.has(itemKey(i)));
       for (const i of items) {
-        if (allSelected) next.delete(i.relativePath);
-        else next.add(i.relativePath);
+        const k = itemKey(i);
+        if (allSelected) next.delete(k);
+        else next.add(k);
       }
       return next;
     });
   };
 
-  const toggleFolderCollapse = (folder: string) => {
-    setCollapsedFolders((prev) => {
+  const toggleGroupCollapse = (group: string) => {
+    setCollapsedGroups((prev) => {
       const next = new Set(prev);
-      if (next.has(folder)) next.delete(folder);
-      else next.add(folder);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
       return next;
     });
   };
@@ -162,13 +185,27 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
       setDock(true, 'queue');
       pushToast(
         'success',
-        prefs.language === 'fa'
-          ? `${res.queuedCount} فایل به صف انتقال اضافه شد.`
-          : `Queued ${res.queuedCount} transfer(s).`,
+        isFa ? `${res.queuedCount} فایل به صف انتقال اضافه شد.` : `Queued ${res.queuedCount} transfer(s).`,
       );
       setSelected(new Set());
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const modeHint = (m: SyncMode) => {
+    if (!isFa) return '';
+    switch (m) {
+      case 'push':
+        return 'فایل‌های تغییریافته کامپیوترت روی هاست آپلود می‌شوند.';
+      case 'pull':
+        return 'فایل‌های جدیدتر روی هاست به کامپیوترت دانلود می‌شوند.';
+      case 'committed':
+        return 'فقط فایل‌هایی که در گیت کامیت کرده‌ای و هنوز روی هاست نیستند آپلود می‌شوند.';
+      case 'mirror':
+        return 'هاست دقیقاً شبیه کامپیوترت می‌شود (فایل‌های اضافه روی هاست حذف می‌شوند).';
+      case 'two-way':
+        return 'هر طرفی که جدیدتر باشد جایگزین طرف دیگر می‌شود.';
     }
   };
 
@@ -185,72 +222,79 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   return (
     <div className="flex h-full flex-col gap-3 p-4 animate-remo-in">
       {/* Controls bar */}
-      <div className="card-elevated flex flex-wrap items-end gap-3 rounded-2xl p-3.5">
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-            {t.sync.modeLabel}
-          </span>
-          <select
-            value={mode}
-            onChange={(e) => {
-              const m = e.target.value as SyncMode;
-              setMode(m);
-              if (m === 'committed') setMarkDeployedAfter(true);
-            }}
-            className="h-8 rounded-lg border px-2.5 text-xs font-medium outline-none"
-            style={{ background: 'var(--bg-surface-2)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
-          >
-            {(Object.keys(t.sync.modes) as SyncMode[]).map((m) => (
-              <option key={m} value={m}>
-                {t.sync.modes[m]}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="card-elevated rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+              {isFa ? 'چه کاری انجام شود؟' : t.sync.modeLabel}
+            </span>
+            <select
+              value={mode}
+              onChange={(e) => {
+                const m = e.target.value as SyncMode;
+                setMode(m);
+                if (m === 'committed') setMarkDeployedAfter(true);
+              }}
+              className="h-9 rounded-lg border px-2.5 text-xs font-medium outline-none"
+              style={{ background: 'var(--bg-surface-2)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              {(Object.keys(t.sync.modes) as SyncMode[]).map((m) => (
+                <option key={m} value={m}>
+                  {t.sync.modes[m]}
+                </option>
+              ))}
+            </select>
+          </label>
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-            {t.sync.policyLabel}
-          </span>
-          <select
-            value={policy}
-            onChange={(e) => setPolicy(e.target.value as ConflictPolicy)}
-            className="h-8 rounded-lg border px-2.5 text-xs font-medium outline-none"
-            style={{ background: 'var(--bg-surface-2)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
-          >
-            {(Object.keys(t.sync.policies) as ConflictPolicy[]).map((p) => (
-              <option key={p} value={p}>
-                {t.sync.policies[p]}
-              </option>
-            ))}
-          </select>
-        </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+              {isFa ? 'اگر فایل تکراری بود چه کنم؟' : t.sync.policyLabel}
+            </span>
+            <select
+              value={policy}
+              onChange={(e) => setPolicy(e.target.value as ConflictPolicy)}
+              className="h-9 rounded-lg border px-2.5 text-xs font-medium outline-none"
+              style={{ background: 'var(--bg-surface-2)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              {(Object.keys(t.sync.policies) as ConflictPolicy[]).map((p) => (
+                <option key={p} value={p}>
+                  {t.sync.policies[p]}
+                </option>
+              ))}
+            </select>
+          </label>
 
-        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-          <button
-            onClick={() => void scanSite(site.id, Boolean(conn?.connected))}
-            className="flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${scanningSites[site.id] ? 'animate-spin' : ''}`} />
-            {t.overview.rescan}
-          </button>
-          <button
-            onClick={() => void handlePreview()}
-            className="flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <Eye className="h-3.5 w-3.5 text-cyan-400" />
-            {t.sync.previewPlan}
-          </button>
-          <button
-            onClick={() => void handleExecute()}
-            className="flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:opacity-95"
-          >
-            <Play className="h-3.5 w-3.5" />
-            {selected.size > 0 ? `${t.sync.executeSelected} (${selected.size})` : t.sync.executeAll}
-          </button>
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+            <button
+              onClick={() => void scanSite(site.id, Boolean(conn?.connected))}
+              className="flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${scanningSites[site.id] ? 'animate-spin' : ''}`} />
+              {t.overview.rescan}
+            </button>
+            <button
+              onClick={() => void handlePreview()}
+              className="flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <Eye className="h-3.5 w-3.5 text-cyan-400" />
+              {t.sync.previewPlan}
+            </button>
+            <button
+              onClick={() => void handleExecute()}
+              className="flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:opacity-95"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {selected.size > 0 ? `${t.sync.executeSelected} (${selected.size})` : t.sync.executeAll}
+            </button>
+          </div>
         </div>
+        {modeHint(mode) && (
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            💡 {modeHint(mode)}
+          </p>
+        )}
       </div>
 
       {/* Filter pills & selection toggles */}
@@ -274,7 +318,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
 
         <div className="flex items-center gap-3 text-xs">
           <button
-            onClick={() => setSelected(new Set(filteredItems.map((i) => i.relativePath)))}
+            onClick={() => setSelected(new Set(filteredItems.map(itemKey)))}
             className="text-indigo-400 hover:underline"
           >
             {t.sync.selectAll}
@@ -285,7 +329,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
         </div>
       </div>
 
-      {/* Checkboxes row */}
+      {/* Options row */}
       <div className="flex flex-wrap items-center gap-4 px-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
         {scan?.git.isRepo && scan.git.headCommit && (
           <label className="flex cursor-pointer items-center gap-1.5">
@@ -309,77 +353,92 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
         </label>
       </div>
 
-      {/* Grouped File & Folder Tree */}
+      {/* Grouped File & Folder Pair Tree */}
       <div className="card-elevated flex-1 overflow-y-auto rounded-2xl p-2">
-        {groupedByFolder.length === 0 ? (
+        {groupedByPairAndFolder.length === 0 ? (
           <div className="flex h-48 items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
             {t.sync.noItems}
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {groupedByFolder.map(([folder, items]) => {
-              const collapsed = collapsedFolders.has(folder);
-              const allChecked = items.every((i) => selected.has(i.relativePath));
+          <div className="space-y-2">
+            {groupedByPairAndFolder.map(([group, items]) => {
+              const collapsed = collapsedGroups.has(group);
+              const allChecked = items.every((i) => selected.has(itemKey(i)));
               return (
-                <div key={folder} className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div key={group} className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div
                     className="flex items-center justify-between px-3 py-2"
                     style={{ background: 'var(--bg-surface-2)' }}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <button onClick={() => toggleFolderCollapse(folder)} style={{ color: 'var(--text-muted)' }}>
+                      <button onClick={() => toggleGroupCollapse(group)} style={{ color: 'var(--text-muted)' }}>
                         {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                       </button>
-                      <button onClick={() => toggleFolderSelect(items)} className="text-indigo-400">
+                      <button onClick={() => toggleGroupSelect(items)} className="text-indigo-400">
                         {allChecked ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 opacity-60" />}
                       </button>
                       <Folder className="h-3.5 w-3.5 text-indigo-400" />
-                      <span className="font-mono-code truncate text-xs font-semibold">{folder}</span>
+                      <span className="truncate text-xs font-semibold">{group}</span>
                     </div>
                     <span className="tabular-nums rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold">
-                      {items.length}
+                      {items.length} {isFa ? 'فایل' : 'file(s)'}
                     </span>
                   </div>
 
                   {!collapsed && (
                     <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                       {items.map((item) => {
-                        const checked = selected.has(item.relativePath);
+                        const key = itemKey(item);
+                        const checked = selected.has(key);
                         const fileName = item.relativePath.split('/').pop() ?? item.relativePath;
+                        const meta = getHumanItemMeta(item, prefs.language);
                         return (
                           <div
-                            key={item.relativePath}
-                            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition hover:bg-white/5 ${
+                            key={key}
+                            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs transition hover:bg-white/5 ${
                               checked ? 'bg-indigo-500/8' : ''
                             }`}
                           >
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              <button onClick={() => toggleItem(item.relativePath)} className="text-indigo-400 shrink-0">
+                            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <button onClick={() => toggleItem(key)} className="mt-0.5 text-indigo-400 shrink-0">
                                 {checked ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 opacity-45" />}
                               </button>
-                              <span className="font-mono-code truncate font-medium" title={item.relativePath}>
-                                {fileName}
-                              </span>
-                              <span className={`shrink-0 rounded border px-1.5 py-px text-[10px] font-semibold ${STATUS_BADGE[item.status]}`}>
-                                {t.sync.statusLabels[item.status]}
-                              </span>
-                              {item.sensitive && (
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px text-[10px] font-semibold text-emerald-400">
-                                  <ShieldAlert className="h-2.5 w-2.5" />
-                                  {t.sync.protectedBadge}
-                                </span>
-                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono-code truncate font-semibold" title={item.relativePath}>
+                                    {fileName}
+                                  </span>
+                                  <span className={`shrink-0 rounded-full border px-2 py-px text-[10px] font-semibold ${meta.pillClass}`}>
+                                    {meta.badge}
+                                  </span>
+                                  {item.sensitive && (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-px text-[10px] font-semibold text-emerald-400">
+                                      <ShieldAlert className="h-2.5 w-2.5" />
+                                      {t.sync.protectedBadge}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  {meta.sentence}
+                                </p>
+                              </div>
                             </div>
 
                             <div className="flex shrink-0 items-center gap-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               <span className="tabular-nums hidden sm:inline">
                                 {formatBytes(item.localSize)}
-                                {item.remoteSize !== undefined && ` / ${formatBytes(item.remoteSize)}`}
+                                {item.remoteSize !== undefined && ` ↔ ${formatBytes(item.remoteSize)}`}
                               </span>
-                              <span className="tabular-nums hidden md:inline">{formatTime(item.localMtime ?? item.remoteMtime)}</span>
                               <button
-                                onClick={() => void openDiff(site.id, item.relativePath, conn?.connected ? 'remote' : 'git')}
-                                className="flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition hover:border-indigo-400/50 hover:text-indigo-300"
+                                onClick={() =>
+                                  void openDiff(
+                                    site.id,
+                                    item.relativePath,
+                                    conn?.connected ? 'remote' : 'git',
+                                    item.pairId,
+                                  )
+                                }
+                                className="flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition hover:border-indigo-400/50 hover:text-indigo-300"
                                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                               >
                                 <FileDiff className="h-3 w-3" />
@@ -438,11 +497,14 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
             <div className="flex-1 overflow-y-auto p-3 space-y-1">
               {dryRunPlan.items.map((item) => (
                 <div
-                  key={`${item.action}:${item.relativePath}`}
+                  key={`${item.pairId ?? ''}:${item.action}:${item.relativePath}`}
                   className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
                   style={{ background: 'var(--bg-surface-2)' }}
                 >
-                  <span className="font-mono-code truncate">{item.relativePath}</span>
+                  <span className="font-mono-code truncate">
+                    {item.pairLabel ? `[${item.pairLabel}] ` : ''}
+                    {item.relativePath}
+                  </span>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                       {item.reason}

@@ -82,6 +82,8 @@ export class TransferQueue {
 
   enqueue(items: Array<{
     siteId: string;
+    pairId?: string;
+    pairLabel?: string;
     direction: TransferJob['direction'];
     relativePath: string;
     targetRelativePath?: string;
@@ -91,9 +93,12 @@ export class TransferQueue {
     for (const item of items) {
       const site = this.configStore.getSite(item.siteId);
       if (!site) continue;
+      const pair = item.pairId ? site.folderPairs.find((p) => p.id === item.pairId) : undefined;
+      const baseLocal = pair ? pair.localPath : site.localRoot;
+      const baseRemote = pair ? pair.remotePath : site.remoteRoot;
       const targetRel = item.targetRelativePath ?? item.relativePath;
-      const localPath = resolveSafeLocalPath(site.localRoot, item.direction === 'download' ? targetRel : item.relativePath);
-      const remotePath = joinRemotePath(site.remoteRoot, targetRel);
+      const localPath = resolveSafeLocalPath(baseLocal, item.direction === 'download' ? targetRel : item.relativePath);
+      const remotePath = joinRemotePath(baseRemote, targetRel);
       let totalBytes = item.totalBytes ?? 0;
       if (item.direction === 'upload' && totalBytes === 0 && fs.existsSync(localPath)) {
         try {
@@ -109,6 +114,8 @@ export class TransferQueue {
         id: `job_${crypto.randomBytes(5).toString('hex')}`,
         siteId: site.id,
         siteName: site.name,
+        pairId: pair?.id,
+        pairLabel: pair?.label ?? item.pairLabel,
         direction: item.direction,
         relativePath: item.relativePath,
         localPath,
@@ -237,7 +244,8 @@ export class TransferQueue {
         await client.uploadFile(job.localPath, job.remotePath, onProgress);
         const stat = fs.statSync(job.localPath);
         const remoteStat = await client.stat(job.remotePath).catch(() => null);
-        this.configStore.setFileSignature(site.id, job.relativePath, {
+        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+        this.configStore.setFileSignature(site.id, sigKey, {
           size: stat.size,
           localMtime: stat.mtimeMs,
           remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
@@ -249,7 +257,8 @@ export class TransferQueue {
         await client.downloadFile(job.remotePath, job.localPath, onProgress);
         const stat = fs.statSync(job.localPath);
         const remoteStat = await client.stat(job.remotePath).catch(() => null);
-        this.configStore.setFileSignature(site.id, job.relativePath, {
+        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+        this.configStore.setFileSignature(site.id, sigKey, {
           size: stat.size,
           localMtime: stat.mtimeMs,
           remoteMtime: remoteStat?.modifiedAt ?? stat.mtimeMs,
@@ -269,19 +278,28 @@ export class TransferQueue {
           }
         }
         await client.deleteFile(job.remotePath);
-        this.configStore.removeFileSignature(site.id, job.relativePath);
+        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+        this.configStore.removeFileSignature(site.id, sigKey);
         this.auditLog.record('warn', 'delete', `Deleted remote ${job.relativePath} on ${site.name}`, site.id);
       } else if (job.direction === 'delete-local') {
         if (fs.existsSync(job.localPath)) {
           fs.unlinkSync(job.localPath);
         }
-        this.configStore.removeFileSignature(site.id, job.relativePath);
+        const sigKey = job.pairId ? `${job.pairId}:${job.relativePath}` : job.relativePath;
+        this.configStore.removeFileSignature(site.id, sigKey);
       }
 
       job.status = 'completed';
       job.transferredBytes = job.totalBytes || job.transferredBytes;
       job.completedAt = new Date().toISOString();
-      this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt });
+      if (job.pairId) {
+        const nextPairs = site.folderPairs.map((p) =>
+          p.id === job.pairId ? { ...p, lastSyncedAt: job.completedAt } : p,
+        );
+        this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt, folderPairs: nextPairs });
+      } else {
+        this.configStore.patchSite(site.id, { lastSyncedAt: job.completedAt });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (job.attempts < 2) {
