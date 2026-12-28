@@ -38,9 +38,20 @@ function runGit(cwd: string, args: string[], timeoutMs = 10000): Promise<string>
   });
 }
 
+function canonicalPath(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    // realpathSync.native expands Windows 8.3 short paths (e.g. RUNNER~1 -> runneradmin)
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 function normalizeToLocalRoot(repoRoot: string, localRoot: string, repoRelPath: string): string | null {
-  const absFile = path.resolve(repoRoot, repoRelPath);
-  const absLocal = path.resolve(localRoot);
+  const absRepo = canonicalPath(repoRoot);
+  const absLocal = canonicalPath(localRoot);
+  const absFile = path.resolve(absRepo, repoRelPath);
   const cmpFile = process.platform === 'win32' ? absFile.toLowerCase() : absFile;
   const cmpLocal = process.platform === 'win32' ? absLocal.toLowerCase() : absLocal;
   const sep = path.sep;
@@ -189,8 +200,8 @@ export async function inspectGitStatus(localRoot: string, lastDeployedCommit?: s
 
 export async function getGitHeadFileContent(localRoot: string, relativePath: string): Promise<string | null> {
   try {
-    const repoRoot = (await runGit(localRoot, ['rev-parse', '--show-toplevel'])).trim();
-    const abs = path.resolve(localRoot, relativePath);
+    const repoRoot = canonicalPath((await runGit(localRoot, ['rev-parse', '--show-toplevel'])).trim());
+    const abs = path.resolve(canonicalPath(localRoot), relativePath);
     const repoRel = path.relative(repoRoot, abs).replace(/\\/g, '/');
     if (!repoRel || repoRel.startsWith('..') || repoRel.startsWith('-')) return null;
     return await runGit(repoRoot, ['show', `HEAD:${repoRel}`]);
