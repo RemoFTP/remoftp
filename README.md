@@ -29,14 +29,18 @@
 
 ---
 
-## Screenshots & Interface Preview
+## Screenshots (Captured from RemoFTP App)
 
 <p align="center">
   <img src="docs/assets/preview-overview.png" alt="RemoFTP Host Overview — Git-Aware Folder Pairs & One-Click Sync" width="49%" />
   <img src="docs/assets/preview-security.png" alt="RemoFTP Security Center — DPAPI Vault, TLS/SSH Pinning & Redacted Audit Log" width="49%" />
 </p>
 <p align="center">
-  <img src="docs/assets/preview-explorer.png" alt="RemoFTP Dual-Pane Explorer & Unified Diff View" width="100%" />
+  <img src="docs/assets/preview-explorer.png" alt="RemoFTP Dual-Pane Explorer" width="49%" />
+  <img src="docs/assets/preview-sync-fa.png" alt="RemoFTP Sync Center — Persian RTL" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/assets/preview-light.png" alt="RemoFTP Porcelain Light Theme" width="82%" />
 </p>
 
 ---

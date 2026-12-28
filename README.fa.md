@@ -24,6 +24,17 @@
 
 کلاینت‌های سنتی FTP معمولاً رمز عبور را به‌صورت Base64 داخل فایل‌های XML ذخیره می‌کنند، درکی از وضعیت Git ندارند، کل ریشه هاست را بدون تفکیک پوشه اسکن می‌کنند و هنگام بازنویسی اشتباهی فایل‌ها روی سرور اصلی (`PROD`) هیچ راه برگشتی نمی‌گذارند. **RemoFTP** تمام این مشکلات را از پایه حل کرده است.
 
+## تصاویر واقعی برنامه
+
+<p align="center">
+  <img src="docs/assets/preview-sync-fa.png" alt="مرکز سینک RemoFTP در حالت فارسی RTL" width="49%" />
+  <img src="docs/assets/preview-overview.png" alt="نمای کلی هاست در RemoFTP" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/assets/preview-security.png" alt="مرکز امنیت RemoFTP" width="49%" />
+  <img src="docs/assets/preview-light.png" alt="تم روشن Porcelain در RemoFTP" width="49%" />
+</p>
+
 ## امکانات کلیدی
 
 - **اسکن و سینک مبتنی بر جفت‌پوشه (Folder Pairs):** هیچ‌وقت کل هاست شما به‌صورت ناخواسته اسکن یا بازنویسی نمی‌شود؛ هر سینک دقیقاً محدود به پوشه‌هایی است که خودتان تعریف کرده‌اید.
