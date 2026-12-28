@@ -1,0 +1,41 @@
+appId: io.remoftp.desktop
+productName: RemoFTP
+copyright: Copyright © 2026 RemoFTP Open Source Contributors
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.png
+  - package.json
+  - LICENSE
+
+asar: true
+npmRebuild: false
+compression: maximum
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.png
+  artifactName: "${productName}-${version}-win-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: RemoFTP
+  artifactName: "${productName}-${version}-setup-${arch}.${ext}"
+
+portable:
+  artifactName: "${productName}-${version}-portable-${arch}.${ext}"

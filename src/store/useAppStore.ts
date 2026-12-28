@@ -1,0 +1,332 @@
+import { create } from 'zustand';
+import { applyDocumentPreferences } from '../i18n';
+import type {
+  AppPreferences,
+  ConnectionStatus,
+  ConsoleLogEntry,
+  DiffResult,
+  LiveEditSession,
+  SecurityStatus,
+  SiteConfig,
+  SyncPlanRequest,
+  SyncScanResult,
+  TransferJob,
+  TransferTelemetry,
+  TrustPromptRequest,
+} from '../types/api';
+
+export type ActiveTab = 'overview' | 'sync' | 'explorer';
+
+export interface ToastItem {
+  id: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+interface AppState {
+  initialized: boolean;
+  prefs: AppPreferences;
+  securityStatus: SecurityStatus | null;
+  sites: SiteConfig[];
+  activeSiteId: string | null;
+  activeTab: ActiveTab;
+  sidebarOpen: boolean;
+  dockOpen: boolean;
+  dockTab: 'queue' | 'history' | 'snapshots' | 'console';
+  connections: Record<string, ConnectionStatus>;
+  scans: Record<string, SyncScanResult>;
+  scanningSites: Record<string, boolean>;
+  jobs: TransferJob[];
+  telemetry: TransferTelemetry;
+  consoleLogs: ConsoleLogEntry[];
+  liveEdits: LiveEditSession[];
+  watchBadgeCounts: Record<string, number>;
+  toasts: ToastItem[];
+
+  // Modals
+  siteModalOpen: boolean;
+  editingSite: SiteConfig | null;
+  securityModalOpen: boolean;
+  commandPaletteOpen: boolean;
+  importModalOpen: boolean;
+  diffModal: { open: boolean; loading: boolean; data: DiffResult | null; error?: string; relativePath?: string };
+  trustPrompt: TrustPromptRequest | null;
+  prodGuard: { open: boolean; req?: SyncPlanRequest; summary?: string };
+
+  // Actions
+  init: () => Promise<void>;
+  refreshSites: () => Promise<void>;
+  refreshSecurity: () => Promise<void>;
+  setActiveSite: (id: string | null) => void;
+  setActiveTab: (tab: ActiveTab) => void;
+  toggleSidebar: () => void;
+  setDock: (open: boolean, tab?: AppState['dockTab']) => void;
+  toggleTheme: () => Promise<void>;
+  toggleLanguage: () => Promise<void>;
+  scanSite: (siteId: string, connectIfNeeded?: boolean) => Promise<void>;
+  connectSite: (siteId: string) => Promise<void>;
+  disconnectSite: (siteId: string) => Promise<void>;
+  openSiteModal: (site?: SiteConfig | null) => void;
+  closeSiteModal: () => void;
+  setSecurityModalOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setImportModalOpen: (open: boolean) => void;
+  openDiff: (siteId: string, relativePath: string, compareWith?: 'remote' | 'git') => Promise<void>;
+  closeDiff: () => void;
+  respondTrustPrompt: (accepted: boolean) => Promise<void>;
+  requestProdGuard: (req: SyncPlanRequest, summary: string) => void;
+  closeProdGuard: () => void;
+  pushToast: (level: ToastItem['level'], message: string) => void;
+  dismissToast: (id: string) => void;
+  unlockApp: (passphrase: string) => Promise<boolean>;
+  lockNow: () => Promise<void>;
+}
+
+const DEFAULT_TELEMETRY: TransferTelemetry = {
+  activeSpeedBps: 0,
+  speedHistory: Array(30).fill(0),
+  queuedCount: 0,
+  runningCount: 0,
+  completedCount: 0,
+  failedCount: 0,
+};
+
+const DEFAULT_PREFS: AppPreferences = {
+  language: 'fa',
+  theme: 'dark',
+  autoLockMinutes: 0,
+  defaultConflictPolicy: 'newer',
+  maxConcurrentTransfers: 3,
+  editorCommand: 'code',
+  minimizeToTray: false,
+  notifyOnChanges: true,
+  showConsoleByDefault: false,
+  protectSensitiveByDefault: true,
+  backupBeforeOverwrite: true,
+  speedLimitKBps: 0,
+  recentSiteIds: [],
+};
+
+export const useAppStore = create<AppState>((set, get) => ({
+  initialized: false,
+  prefs: DEFAULT_PREFS,
+  securityStatus: null,
+  sites: [],
+  activeSiteId: null,
+  activeTab: 'overview',
+  sidebarOpen: true,
+  dockOpen: false,
+  dockTab: 'queue',
+  connections: {},
+  scans: {},
+  scanningSites: {},
+  jobs: [],
+  telemetry: DEFAULT_TELEMETRY,
+  consoleLogs: [],
+  liveEdits: [],
+  watchBadgeCounts: {},
+  toasts: [],
+
+  siteModalOpen: false,
+  editingSite: null,
+  securityModalOpen: false,
+  commandPaletteOpen: false,
+  importModalOpen: false,
+  diffModal: { open: false, loading: false, data: null },
+  trustPrompt: null,
+  prodGuard: { open: false },
+
+  async init() {
+    if (get().initialized) return;
+    const api = window.remoAPI;
+    const prefs = await api.prefs.get();
+    applyDocumentPreferences(prefs.language, prefs.theme);
+    const securityStatus = await api.security.status();
+    set({ prefs, securityStatus, dockOpen: prefs.showConsoleByDefault, initialized: true });
+
+    // Subscribe to real-time main-process events
+    api.on.connection((status) => {
+      set((s) => ({ connections: { ...s.connections, [status.siteId]: status } }));
+    });
+    api.on.console((entry) => {
+      set((s) => ({ consoleLogs: [...s.consoleLogs.slice(-249), entry] }));
+    });
+    api.on.queue(({ jobs, telemetry }) => {
+      set({ jobs, telemetry });
+    });
+    api.on.trustPrompt((prompt) => {
+      set({ trustPrompt: prompt });
+    });
+    api.on.liveEdit((sessions) => {
+      set({ liveEdits: sessions });
+    });
+    api.on.watch((payload) => {
+      set((s) => ({
+        watchBadgeCounts: {
+          ...s.watchBadgeCounts,
+          [payload.siteId]: (s.watchBadgeCounts[payload.siteId] ?? 0) + payload.changedCount,
+        },
+      }));
+      // Re-scan quietly when watched files change
+      void get().scanSite(payload.siteId, false);
+    });
+    api.on.batchComplete((siteId) => {
+      void get().scanSite(siteId, false);
+      void get().refreshSites();
+    });
+
+    if (!securityStatus.isLocked) {
+      await get().refreshSites();
+      const [queueSnap, statuses, logs] = await Promise.all([
+        api.queue.get(),
+        api.conn.statuses(),
+        api.console.list(),
+      ]);
+      const connMap: Record<string, ConnectionStatus> = {};
+      for (const st of statuses) connMap[st.siteId] = st;
+      set({ jobs: queueSnap.jobs, telemetry: queueSnap.telemetry, connections: connMap, consoleLogs: logs });
+
+      // Automatically scan configured sites locally (fast offline + Git summary!)
+      for (const site of get().sites) {
+        void get().scanSite(site.id, false);
+      }
+    }
+  },
+
+  async refreshSites() {
+    const sites = await window.remoAPI.sites.list();
+    set((s) => {
+      const validActive = s.activeSiteId && sites.some((x) => x.id === s.activeSiteId)
+        ? s.activeSiteId
+        : sites[0]?.id ?? null;
+      return { sites, activeSiteId: validActive };
+    });
+  },
+
+  async refreshSecurity() {
+    const securityStatus = await window.remoAPI.security.status();
+    set({ securityStatus });
+  },
+
+  setActiveSite(id) {
+    set({ activeSiteId: id });
+    if (id) {
+      set((s) => {
+        const next = { ...s.watchBadgeCounts };
+        delete next[id];
+        return { watchBadgeCounts: next };
+      });
+      if (!get().scans[id]) {
+        void get().scanSite(id, false);
+      }
+    }
+  },
+
+  setActiveTab: (tab) => set({ activeTab: tab }),
+  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+  setDock: (open, tab) => set((s) => ({ dockOpen: open, dockTab: tab ?? s.dockTab })),
+
+  async toggleTheme() {
+    const next = get().prefs.theme === 'dark' ? 'light' : 'dark';
+    const updated = await window.remoAPI.prefs.update({ theme: next });
+    applyDocumentPreferences(updated.language, updated.theme);
+    set({ prefs: updated });
+  },
+
+  async toggleLanguage() {
+    const next = get().prefs.language === 'fa' ? 'en' : 'fa';
+    const updated = await window.remoAPI.prefs.update({ language: next });
+    applyDocumentPreferences(updated.language, updated.theme);
+    set({ prefs: updated });
+  },
+
+  async scanSite(siteId, connectIfNeeded = false) {
+    set((s) => ({ scanningSites: { ...s.scanningSites, [siteId]: true } }));
+    try {
+      const result = await window.remoAPI.sync.scan(siteId, connectIfNeeded);
+      set((s) => ({ scans: { ...s.scans, [siteId]: result } }));
+      if (result.remoteError && connectIfNeeded) {
+        get().pushToast('warn', result.remoteError);
+      }
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      set((s) => ({ scanningSites: { ...s.scanningSites, [siteId]: false } }));
+    }
+  },
+
+  async connectSite(siteId) {
+    try {
+      const st = await window.remoAPI.conn.connect(siteId);
+      set((s) => ({ connections: { ...s.connections, [siteId]: st } }));
+      get().pushToast('success', `${get().prefs.language === 'fa' ? 'متصل شد به' : 'Connected to'} ${st.host}`);
+      await get().scanSite(siteId, false);
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  async disconnectSite(siteId) {
+    await window.remoAPI.conn.disconnect(siteId);
+    get().pushToast('info', get().prefs.language === 'fa' ? 'اتصال قطع شد' : 'Disconnected');
+  },
+
+  openSiteModal: (site = null) => set({ siteModalOpen: true, editingSite: site ?? null }),
+  closeSiteModal: () => set({ siteModalOpen: false, editingSite: null }),
+  setSecurityModalOpen: (open) => set({ securityModalOpen: open }),
+  setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+  setImportModalOpen: (open) => set({ importModalOpen: open }),
+
+  async openDiff(siteId, relativePath, compareWith = 'remote') {
+    set({ diffModal: { open: true, loading: true, data: null, relativePath } });
+    try {
+      const data = await window.remoAPI.diff.compare(siteId, relativePath, compareWith);
+      set({ diffModal: { open: true, loading: false, data, relativePath } });
+    } catch (err) {
+      set({
+        diffModal: {
+          open: true,
+          loading: false,
+          data: null,
+          relativePath,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+  },
+
+  closeDiff: () => set({ diffModal: { open: false, loading: false, data: null } }),
+
+  async respondTrustPrompt(accepted) {
+    const prompt = get().trustPrompt;
+    if (!prompt) return;
+    set({ trustPrompt: null });
+    await window.remoAPI.security.trustRespond(prompt.requestId, accepted);
+  },
+
+  requestProdGuard: (req, summary) => set({ prodGuard: { open: true, req, summary } }),
+  closeProdGuard: () => set({ prodGuard: { open: false } }),
+
+  pushToast(level, message) {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, level, message }] }));
+    setTimeout(() => get().dismissToast(id), 4500);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  async unlockApp(passphrase) {
+    const ok = await window.remoAPI.security.unlock(passphrase);
+    if (ok) {
+      await get().refreshSecurity();
+      await get().refreshSites();
+      for (const site of get().sites) void get().scanSite(site.id, false);
+    }
+    return ok;
+  },
+
+  async lockNow() {
+    await window.remoAPI.security.lockNow();
+    await get().refreshSecurity();
+  },
+}));

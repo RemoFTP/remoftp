@@ -1,0 +1,62 @@
+{
+  "name": "remoftp",
+  "productName": "RemoFTP",
+  "version": "1.0.0",
+  "description": "Zero-plaintext, open-source, Git-aware FTP/FTPS/SFTP desktop client for Windows with smart auto-sync, conflict policies, and bilingual EN/FA UI.",
+  "main": "dist-electron/main.js",
+  "author": "RemoFTP Open Source Contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/remoftp/remoftp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/remoftp/remoftp.git"
+  },
+  "keywords": [
+    "ftp",
+    "ftps",
+    "sftp",
+    "git-sync",
+    "filezilla-alternative",
+    "electron",
+    "windows",
+    "open-source",
+    "security-first",
+    "rtl"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:electron && npm run build:renderer",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "node scripts/test.mjs",
+    "dist:win": "npm run build && electron-builder --win --x64",
+    "dist:dir": "npm run build && electron-builder --dir --x64",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "@fontsource/vazirmatn": "^5.1.0",
+    "basic-ftp": "^5.0.5",
+    "chokidar": "^4.0.3",
+    "diff": "^7.0.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "ssh2": "^1.16.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.6",
+    "@types/diff": "^7.0.0",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@types/ssh2": "^1.15.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.0.6",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
