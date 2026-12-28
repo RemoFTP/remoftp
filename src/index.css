@@ -63,7 +63,8 @@ body,
   user-select: none;
 }
 
-html[dir="rtl"] body {
+html[dir="rtl"] body,
+html[dir="rtl"] #root {
   font-family: "Vazirmatn", "Segoe UI Variable", "Segoe UI", Tahoma, sans-serif;
 }
 
@@ -145,4 +146,125 @@ pre,
 code,
 .selectable {
   user-select: text;
+}
+
+:root {
+  color-scheme: light;
+  --bg-app: #f4f6fa;
+  --bg-sidebar: #fafbfe;
+  --border-subtle: #dfe4ed;
+  --text-muted: #576580;
+  --glow-hero: none;
+  --shadow-card: 0 2px 4px #18244406;
+}
+html.dark {
+  color-scheme: dark;
+  --bg-app: #0e1119;
+  --bg-sidebar: #131722;
+  --bg-surface: #191e2b;
+  --bg-surface-2: #202737;
+  --text-muted: #9aa8c1;
+  --text-secondary: #bec8dc;
+  --border-subtle: #2b3345;
+  --accent: #a7a6ff;
+  --glow-hero: none;
+  --shadow-card: 0 2px 4px #0001;
+}
+button { cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; }
+button:disabled { cursor: default; opacity: .45; }
+button[hidden] { display: none; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible,
+label:has(input[type=search]:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+label input[type=search]:focus-visible { outline: none; }
+button.card-elevated:hover { border-color: var(--accent); background: var(--bg-surface-2); }
+button:is(.bg-gradient-to-r,.bg-indigo-500,.bg-indigo-600) {
+  background: #5448df;
+  box-shadow: 0 2px 4px #302d901c;
+}
+button:is(.bg-gradient-to-r,.bg-indigo-500,.bg-indigo-600):enabled:hover { background: #4538ce; }
+.workspace-nav [role=tablist] { background: transparent !important; border: none; padding: 0; }
+.workspace-nav [role=tab] {
+  height: 52px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  box-shadow: none;
+}
+.workspace-nav [aria-selected=true] {
+  color: var(--accent);
+  background: transparent;
+  border-color: currentColor;
+}
+.workspace-nav [aria-selected=true]:enabled:hover { background: var(--accent-soft); }
+.workspace-nav [aria-selected=true] span.tabular-nums { background: var(--accent-soft); color: inherit; }
+.metrics strong { color: var(--accent); }
+.metrics button:nth-child(2) strong { color: var(--accent-cyan); }
+.metrics button:nth-child(3) strong { color: light-dark(#be123c,#fda4af); }
+.metrics button:last-child strong { color: light-dark(#047857,#6ee7b7); }
+.welcome {
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: radial-gradient(ellipse at 50% 35%,var(--accent-soft),transparent 55%);
+}
+.route-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  gap: 52px;
+  height: 180px;
+  margin-bottom: 16px;
+  isolation: isolate;
+}
+.route-art::before, .route-art::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+}
+.route-art::before {
+  inset: -48px 0;
+  background: radial-gradient(var(--border-strong) 1px,transparent 1.4px) center / 17px 17px;
+  mask-image: radial-gradient(ellipse, black 30%, transparent 70%);
+}
+.route-art::after { width: 180px; border-top: 2px dashed var(--accent); }
+.route-art div, .route-art span {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 30px #1914581a, inset 0 1px #ffffff18;
+  background: var(--bg-surface);
+  color: var(--accent);
+  border-radius: 24px;
+  width: 92px;
+  height: 92px;
+  transform: rotate(-7deg);
+}
+.route-art div:last-child { transform: rotate(7deg); color: var(--accent-cyan); }
+.route-art div svg { width: 44px; height: 44px; stroke-width: 1.65; }
+.route-art span {
+  width: 44px;
+  height: 44px;
+  transform: none;
+  background: #5448df;
+  color: white;
+}
+.group:focus-within .opacity-0 { opacity: 1; }
+html:not(.dark) :is(.text-indigo-300,.text-indigo-400,.text-violet-300,.text-violet-400) { color: #5141b8; }
+html:not(.dark) :is(.text-cyan-300,.text-cyan-400,.text-sky-300,.text-sky-400) { color: #036784; }
+html:not(.dark) :is(.text-rose-200,.text-rose-300,.text-rose-400) { color: #b51943; }
+html:not(.dark) :is(.text-amber-300,.text-amber-400) { color: #924b09; }
+html:not(.dark) :is(.text-emerald-300,.text-emerald-400) { color: #047857; }
+html:not(.dark) .text-slate-300 { color: #475569; }
+@media (max-width: 1150px) {
+  aside.glass-panel { width: 218px; }
+  .workspace-nav [role=tab] { padding-inline: 10px; }
+  .metrics button { padding: 8px; }
+  main .space-y-5 > :not(:last-child) { margin-block-end: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-remo-in { animation: none; }
+  button { transition: none; }
 }

@@ -37,6 +37,9 @@ test('inspectGitStatus identifies committed-unsynced, modified, and untracked fi
     assert.deepEqual(report.committedUnsynced, ['b.txt']);
     assert.deepEqual(report.modified, ['a.txt']);
     assert.deepEqual(report.untracked, ['c.txt']);
+    git(['mv', 'b.txt', 'new name.txt']);
+    const renamed = await inspectGitStatus(dir, deploySha);
+    assert.deepEqual(renamed.staged, ['new name.txt']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

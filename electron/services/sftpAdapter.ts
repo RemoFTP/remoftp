@@ -197,10 +197,10 @@ export class SftpAdapter implements IRemoteClient {
     const results: RemoteEntry[] = [];
     const safeRoot = sanitizeRemotePath(remoteRoot);
     const walk = async (dir: string, depth: number) => {
-      if (depth > maxDepth || results.length >= maxEntries) return;
+      if (depth > maxDepth) throw new Error('Remote depth limit reached. Choose a smaller folder.');
       const entries = await this.list(dir);
       for (const entry of entries) {
-        if (results.length >= maxEntries) return;
+        if (results.length >= maxEntries) throw new Error('Remote scan limit reached. Choose a smaller folder.');
         results.push(entry);
         if (entry.type === 'dir') {
           if (entry.name === '.git' || entry.name === 'node_modules') continue;

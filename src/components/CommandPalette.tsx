@@ -37,6 +37,7 @@ export function CommandPalette() {
     setDock,
   } = useAppStore();
   const t = getDict(prefs.language);
+  const [cursor, setCursor] = useState(0);
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -53,7 +54,7 @@ export function CommandPalette() {
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   useEffect(() => {
-    if (commandPaletteOpen) setQuery('');
+    if (commandPaletteOpen) { setQuery(''); setCursor(0); }
   }, [commandPaletteOpen]);
 
   const items = useMemo<CommandItem[]>(() => {
@@ -76,6 +77,12 @@ export function CommandPalette() {
         },
       })),
     ];
+    if (!sites.length) {
+      for (const id of ['tab-sync', 'console']) {
+        const index = base.findIndex(item => item.id === id);
+        if (index !== -1) base.splice(index, 1);
+      }
+    }
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -99,7 +106,20 @@ export function CommandPalette() {
           <input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setCursor(0); }}
+            onKeyDown={e => {
+              if (!items.length) return;
+              if (e.key === 'Enter') {
+                setCommandPaletteOpen(false);
+                items[cursor]?.run();
+              }
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const next = (cursor + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                setCursor(next);
+                document.getElementById('command-' + next)?.scrollIntoView({ block: 'nearest' });
+              }
+            }}
             placeholder={t.commandPalette.placeholder}
             className="w-full bg-transparent text-sm outline-none"
           />
@@ -110,11 +130,13 @@ export function CommandPalette() {
               {t.commandPalette.noResults}
             </p>
           ) : (
-            items.map((item) => {
+            items.map((item, index) => {
               const Icon = item.icon;
               return (
                 <button
                   key={item.id}
+                  id={'command-' + index}
+                  style={cursor === index ? { background: 'var(--accent-soft)' } : undefined}
                   onClick={() => {
                     setCommandPaletteOpen(false);
                     item.run();

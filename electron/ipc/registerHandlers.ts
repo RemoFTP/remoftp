@@ -24,7 +24,7 @@ import type { ConfigStore } from '../services/configStore';
 import { buildTextDiff } from '../services/diffService';
 import { loadFileZillaCandidates } from '../services/filezillaImport';
 import { getGitHeadFileContent } from '../services/gitService';
-import { IgnoreMatcher } from '../services/ignoreMatcher';
+import { IgnoreMatcher, isSensitivePath } from '../services/ignoreMatcher';
 import type { LiveEditService } from '../services/liveEditService';
 import type { PoolManager } from '../services/poolManager';
 import type { SnapshotService } from '../services/snapshotService';
@@ -82,6 +82,11 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     updateTrayMenu,
   } = deps;
 
+  const scanTokens = new Map<string, symbol>();
+  const invalidateScan = (id: string) => {
+    scanTokens.delete(id);
+    lastScans.delete(id);
+  };
   const lastScans = new Map<string, SyncScanResult>();
 
   const requireUnlocked = () => {
@@ -174,9 +179,21 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     return configStore.listSites().map((s) => decorateSite(s, vault));
   });
 
-  ipcMain.handle('sites:save', (_e, raw: SiteInput) => {
+  ipcMain.handle('sites:save', async (_e, raw: SiteInput) => {
     requireUnlocked();
     const validated = validateSiteInput(raw);
+    if (validated.id) {
+      const existing = configStore.getSite(validated.id);
+      if (existing && (existing.host !== validated.host || existing.username !== validated.username ||
+          existing.port !== validated.port || existing.protocol !== validated.protocol)) {
+        if (!validated.password) validated.clearPassword = true;
+        if (!validated.passphrase) validated.clearPassphrase = true;
+      }
+      if (liveEdit.list().some(session => session.siteId === validated.id)) throw new Error('Stop live edits before editing this host.');
+      if (queue.hasPending(validated.id)) throw new Error('Finish transfers before editing this host.');
+      await pool.disconnect(validated.id);
+      invalidateScan(validated.id);
+    }
     const saved = configStore.upsertSite(validated);
 
     if (validated.clearPassword) {
@@ -201,10 +218,14 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     const safeId = validateId(siteId);
     const site = configStore.getSite(safeId);
     if (!site) throw new Error('Site not found');
+    if (!Array.isArray(rawPairs) || rawPairs.length > 50) throw new Error('Choose up to 50 folder pairs.');
     const validated = validateSiteInput({
       ...site,
       folderPairs: Array.isArray(rawPairs) ? rawPairs : [],
     });
+    if (new Set(validated.folderPairs.map(p => p.id)).size !== rawPairs.length) throw new Error('Invalid or duplicate folder pair.');
+    if (queue.hasPending(safeId)) throw new Error('Finish transfers before editing folders.');
+    invalidateScan(safeId);
     const updated = configStore.patchSite(safeId, { folderPairs: validated.folderPairs });
     if (updated) {
       watcher.watchSite(updated);
@@ -217,11 +238,14 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle('sites:delete', async (_e, id: string) => {
     requireUnlocked();
     const safeId = validateId(id);
+    if (queue.hasPending(safeId) || liveEdit.list().some(session => session.siteId === safeId)) {
+      throw new Error('Finish transfers and live edits before deleting the host.');
+    }
     await pool.disconnect(safeId);
     watcher.unwatchSite(safeId);
     vault.deleteByPrefix(`site:${safeId}:`);
     snapshots.deleteSiteSnapshots(safeId);
-    lastScans.delete(safeId);
+    invalidateScan(safeId);
     const ok = configStore.deleteSite(safeId);
     if (ok) auditLog.record('warn', 'site', `Deleted host profile (${safeId})`, safeId);
     return ok;
@@ -397,6 +421,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     const site = configStore.getSite(safeId);
     if (!site) throw new Error('Site not found');
 
+    const token = Symbol();
+    scanTokens.set(safeId, token);
+    lastScans.delete(safeId);
     let remoteConnected = false;
     let remoteError: string | undefined;
 
@@ -413,7 +440,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
     const result = await runPairsScan({
       site,
-      pairIds: Array.isArray(pairIds) && pairIds.length > 0 ? pairIds.map(validateId) : undefined,
+      pairIds: Array.isArray(pairIds) ? pairIds.map(validateId) : undefined,
       remoteConnected,
       remoteError,
       baseline: configStore.getSyncState(safeId),
@@ -421,6 +448,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         return pool.runWithClient(safeId, (c) => c.listRecursive(sanitizeRemotePath(remoteDir), 8));
       },
     });
+    if (scanTokens.get(safeId) !== token) throw new Error('Scan superseded');
     lastScans.set(safeId, result);
     return result;
   });
@@ -430,6 +458,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     if (!req || typeof req !== 'object') throw new Error('Invalid sync request');
     const scan = lastScans.get(validateId(req.siteId));
     if (!scan) throw new Error('Run a scan first before planning sync');
+    if (req.scannedAt && scan.scannedAt !== req.scannedAt) throw new Error('Scan changed. Review again.');
     const mode = validateSyncMode(req.mode);
     const policy = validateConflictPolicy(req.policy);
     return buildSyncPlan(scan, mode, policy, {
@@ -448,8 +477,12 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     if (!site) throw new Error('Site not found');
     const scan = lastScans.get(safeId);
     if (!scan) throw new Error('Run a scan first');
+    if (req.scannedAt && scan.scannedAt !== req.scannedAt) throw new Error('Scan changed. Review again.');
     const mode = validateSyncMode(req.mode);
     const policy = validateConflictPolicy(req.policy);
+    if (req.dryRun || !scan.remoteConnected || !pool.getConnectedClient(safeId)) {
+      throw new Error('Connect and scan the host before transferring.');
+    }
     const plan = buildSyncPlan(scan, mode, policy, {
       pairIds: Array.isArray(req.pairIds) ? req.pairIds.map(validateId) : undefined,
       selectedPaths: Array.isArray(req.selectedPaths) ? req.selectedPaths.filter((x) => typeof x === 'string') : undefined,
@@ -457,6 +490,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       includeSensitive: Boolean(req.includeSensitive),
     });
 
+    if (plan.stats.deletes && (!req.confirmDeletes || !req.scannedAt)) {
+      throw new Error('Review and confirm deletions first.');
+    }
     if (site.environment === 'prod' && !req.confirmProd && (plan.stats.deletes > 0 || plan.stats.uploads > 0 || plan.stats.renames > 0)) {
       throw new Error('Production sync requires explicit confirmation.');
     }
@@ -474,14 +510,25 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         relativePath: i.relativePath,
         targetRelativePath: i.action === 'rename-upload' ? i.targetName : undefined,
         totalBytes: i.action === 'download' ? i.remoteSize : i.localSize,
+        expected: {
+          localMtime: i.localMtime,
+          localSize: i.localSize,
+          remoteMtime: i.remoteMtime ? i.remoteMtime + scan.clockOffsetSeconds * 1000 : 0,
+          remoteSize: i.remoteSize,
+        },
       }));
 
-    const queued = queue.enqueue(jobsToEnqueue);
-
-    if (req.updateDeployedCommit && scan.git.headCommit && jobsToEnqueue.length > 0) {
-      configStore.patchSite(safeId, { lastDeployedCommit: scan.git.headCommit });
-      auditLog.record('info', 'git-deploy', `Marked deployed commit ${scan.git.headShort ?? scan.git.headCommit.slice(0, 7)}`, safeId);
-    }
+    const head = scan.git.headCommit;
+    const completeCommit = req.updateDeployedCommit && mode === 'committed' && head &&
+      !req.selectedPaths && !req.pairIds && site.folderPairs.length === 1 &&
+      plan.stats.uploads === scan.git.committedUnsynced.length && !scan.git.deleted.length &&
+      plan.items.every(item => item.action === 'upload');
+    const queued = queue.enqueue(jobsToEnqueue, completeCommit ? () => {
+      if (configStore.getSite(safeId)?.lastDeployedCommit !== site.lastDeployedCommit) return;
+      configStore.patchSite(safeId, { lastDeployedCommit: head });
+      auditLog.record('info', 'git-deploy', 'Marked deployed commit ' + head.slice(0, 7), safeId);
+    } : undefined);
+    if (queued.length) invalidateScan(safeId);
 
     return { plan, queuedCount: queued.length };
   });
@@ -549,12 +596,20 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     requireUnlocked();
     return queue.getSnapshot();
   });
-  ipcMain.handle('queue:enqueue', (_e, rawItems: unknown) => {
+  ipcMain.handle('queue:enqueue', (_e, rawItems: unknown, confirmProd = false) => {
     requireUnlocked();
     if (!Array.isArray(rawItems) || rawItems.length > 5000) {
       throw new Error('Invalid transfer batch');
     }
     const validated = rawItems.map(validateQueueItem);
+    for (const item of validated) {
+      if (item.direction !== 'upload') continue;
+      const site = configStore.getSite(item.siteId);
+      if (site?.environment === 'prod' && confirmProd !== true) throw new Error('Confirm production upload first.');
+      if (site?.protectSensitive && isSensitivePath(item.relativePath)) {
+        throw new Error('Protected file. Review in Sync & Git.');
+      }
+    }
     return queue.enqueue(validated);
   });
   ipcMain.handle('queue:pause', () => { requireUnlocked(); queue.pauseAll(); return true; });

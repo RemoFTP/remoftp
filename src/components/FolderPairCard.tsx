@@ -304,7 +304,8 @@ export function FolderPairCard({
               ) : changed === 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  {isFa ? 'همه‌چیز همگام است' : 'Everything is synced'}
+                  {isConnected ? (isFa ? 'همه‌چیز همگام است' : 'Everything is synced')
+                    : (isFa ? 'تغییر محلی پیدا نشد' : 'No local changes')}
                 </span>
               ) : (
                 <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
@@ -439,7 +440,7 @@ export function FolderPairCard({
           )}
           <button
             onClick={() => onRunSync('push', [pair.id])}
-            disabled={summary?.scanned && changed === 0}
+            disabled={!pair.enabled || isScanning || Boolean(summary?.scanned && changed === 0 && isConnected)}
             className="flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 text-[11px] font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-40"
           >
             <ArrowUpFromLine className="h-3.5 w-3.5" />

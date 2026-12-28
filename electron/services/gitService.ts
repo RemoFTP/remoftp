@@ -160,11 +160,9 @@ export async function inspectGitStatus(localRoot: string, lastDeployedCommit?: s
       if (!entry || entry.length < 4) continue;
       const x = entry[0];
       const y = entry[1];
-      let relRepo = entry.slice(3);
-      if (x === 'R' || x === 'C') {
-        const renamedTarget = parts[i++];
-        if (renamedTarget) relRepo = renamedTarget;
-      }
+      const relRepo = entry.slice(3);
+      // In porcelain -z the destination precedes the original path.
+      if (x === 'R' || x === 'C') i++;
       const rel = normalizeToLocalRoot(repoRoot, localRoot, relRepo);
       if (!rel) continue;
 

@@ -1,4 +1,5 @@
 import {
+  Search,
   FileUp,
   FolderGit2,
   Lock,
@@ -6,6 +7,7 @@ import {
   Server,
   ShieldCheck,
 } from 'lucide-react';
+import { useState } from 'react';
 import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { SiteConfig } from '../types/api';
@@ -33,14 +35,18 @@ export function Sidebar() {
   } = useAppStore();
   const t = getDict(prefs.language);
 
+  const [query, setQuery] = useState('');
+  const isFa = prefs.language === 'fa';
   if (!sidebarOpen) return null;
 
-  const grouped = sites.reduce<Record<string, SiteConfig[]>>((acc, s) => {
-    const key = s.group || 'General';
+  const matches = sites.filter(s => [s.name, s.host, s.group, s.protocol, s.environment]
+    .some(value => value?.toLowerCase().includes(query.trim().toLowerCase())));
+  const grouped = matches.reduce<Record<string, SiteConfig[]>>((acc, s) => {
+    const key = s.group || (isFa ? 'عمومی' : 'General');
     if (!acc[key]) acc[key] = [];
     acc[key].push(s);
     return acc;
-  }, {});
+  }, Object.create(null));
 
   return (
     <aside
@@ -74,6 +80,17 @@ export function Sidebar() {
         </div>
       </div>
 
+      <label className="mx-3 my-2 flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+        <Search size={14} className="text-[var(--text-muted)]"/>
+        <input type="search" className="min-w-0 flex-1 outline-none" dir="auto"
+          value={query} onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Escape') setQuery('');
+            if (e.key === 'Enter' && matches.length) setActiveSite(matches[0].id);
+          }}
+          placeholder={isFa ? 'جستجوی هاست یا گروه' : 'Search hosts or groups'}/>
+      </label>
+      {!matches.length && !!sites.length && <p className="p-4 text-center text-xs">{t.commandPalette.noResults}</p>}
       {/* Host list */}
       <div className="flex-1 overflow-y-auto px-2 pb-3">
         {sites.length === 0 ? (
@@ -158,7 +175,7 @@ export function Sidebar() {
                           >
                             {changedCount}
                           </span>
-                        ) : scan ? (
+                        ) : scan?.remoteConnected && !scan.pairSummaries.some(p => p.enabled && (!p.scanned || p.error)) ? (
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/60" title={t.sidebar.synced} />
                         ) : null}
                       </div>

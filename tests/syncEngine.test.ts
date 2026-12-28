@@ -9,6 +9,7 @@ import {
   computeSyncComparison,
   resolveDuplicateAction,
   runPairsScan,
+  walkLocalProject,
 } from '../electron/services/syncEngine';
 import type { SiteConfig } from '../electron/types';
 
@@ -158,4 +159,44 @@ test('runPairsScan refuses to scan whole host when no folderPairs exist and scop
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('missing local folders cannot generate mirror deletes', async () => {
+  const scan = await runPairsScan({
+    site: { ...site, folderPairs: [{ id: 'pair_x', label: 'X', localPath: '', remotePath: '/www', enabled: true }] },
+    baseline: {}, remoteConnected: true,
+    listRemoteRecursive: async () => { throw new Error('unexpected remote request'); },
+  });
+  assert.equal(scan.pairSummaries[0].error, 'Local folder not found');
+  assert.equal(buildSyncPlan(scan, 'mirror', 'overwrite').items.length, 0);
+});
+
+test('partial local and remote scans never become actionable plans', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remo-incomplete-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'file'), 'sample');
+    assert.throws(() => walkLocalProject(dir, new IgnoreMatcher([], true), 0), /limit/);
+    const scan = await runPairsScan({
+      site: { ...site, folderPairs: [{ id: 'pair_x', label: 'X', localPath: dir, remotePath: '/www', enabled: true }] },
+      baseline: {}, remoteConnected: true,
+      listRemoteRecursive: async () => { throw new Error('550 Access denied'); },
+    });
+    assert.match(scan.pairSummaries[0].error!, /550/);
+    assert.equal(buildSyncPlan(scan, 'push', 'overwrite').items.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('clock-adjusted baseline suppresses repeat transfers and detects same-size edits on both sides', () => {
+  const compare = (delta: number) => computeSyncComparison({
+    site, remoteConnected: true, matcher: new IgnoreMatcher([], true),
+    localFiles: [{ relativePath: 'a', size: 8, mtime: 10000 + delta, sensitive: false }],
+    remoteEntries: [{ name: 'a', path: '/public_html/a', type: 'file', size: 8, modifiedAt: 3680000 + delta }],
+    git: { isRepo: false, commitsBehindDeploy: 0, committedUnsynced: [], modified: [], staged: [], untracked: [], deleted: [], fileStates: {} },
+    baseline: { a: { size: 8, localMtime: 10000, remoteMtime: 3680000, syncedAt: 90000 } },
+  });
+  assert.equal(compare(0).items.length, 0);
+  assert.equal(compare(5000).items[0].status, 'conflict');
+  assert.equal(buildSyncPlan(compare(5000), 'mirror', 'overwrite', { selectedPaths: [] }).items.length, 0);
 });

@@ -12,6 +12,9 @@ import {
   RefreshCw,
   Settings2,
   ShieldCheck,
+  FolderGit2,
+  Server,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { getDict } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -64,39 +67,36 @@ export function HostOverview({ onJumpToSync }: Props) {
 
   if (!site) {
     return (
-      <div className="flex h-full items-center justify-center p-8 animate-remo-in">
-        <div className="max-w-xl text-center">
-          <div
-            className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl shadow-lg"
-            style={{ background: 'linear-gradient(135deg, #6366f1 0%, #22d3ee 100%)' }}
-          >
-            <ShieldCheck className="h-8 w-8 text-white" strokeWidth={2} />
+      <div className="welcome h-full overflow-auto">
+        <section className="mx-auto w-full max-w-xl text-center animate-remo-in">
+          <div className="route-art" dir="ltr" aria-hidden="true">
+            <div><FolderGit2 /></div>
+            <span><ArrowLeftRight /></span>
+            <div><Server /></div>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.overview.welcomeTitle}</h1>
-          <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            {t.overview.welcomeSub}
+          <h1 className="text-3xl font-bold tracking-tight">
+            {isFa ? 'پروژه‌ات را به هاست وصل کن' : 'Connect your project to a host'}
+          </h1>
+          <p className="mx-auto mt-4 max-w-md text-sm leading-7 text-[var(--text-secondary)]">
+            {isFa ? 'پوشه‌های کامپیوتر و هاست را جفت کن. تغییرات را کنار هم ببین و فقط فایل‌های دلخواهت را انتقال بده.' :
+              'Pair local and remote folders, compare changes side by side, and transfer only the files you choose.'}
           </p>
-          <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>{t.motto}</span>
-          </div>
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-            <button
-              onClick={() => openSiteModal(null)}
-              className="flex items-center gap-2 rounded-xl bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:bg-indigo-400"
-            >
-              <Plus className="h-4 w-4" />
-              {t.sidebar.addHost}
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <button onClick={() => openSiteModal(null)}
+              className="flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-semibold text-white">
+              <Plus size={18} />{t.sidebar.addHost}
             </button>
-            <button
-              onClick={() => setImportModalOpen(true)}
-              className="card-elevated flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium transition hover:border-indigo-400/40"
-            >
-              <FileUp className="h-4 w-4 text-cyan-400" />
-              {t.sidebar.importFz}
+            <button onClick={() => setImportModalOpen(true)}
+              className="card-elevated flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-medium">
+              <FileUp size={17} />{t.sidebar.importFz}
             </button>
           </div>
-        </div>
+          <p className="mt-8 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+            <ShieldCheck size={15} className="text-emerald-500"/>
+            {isFa ? 'ذخیره رمزها روی همین دستگاه' : 'Credentials stored on this device'}
+            <span>·</span><bdi dir="ltr">SFTP · FTPS · FTP</bdi>
+          </p>
+        </section>
       </div>
     );
   }
@@ -143,10 +143,11 @@ export function HostOverview({ onJumpToSync }: Props) {
   const handleSavePair = async (pair: FolderPair) => {
     const exists = pairs.some((p) => p.id === pair.id);
     const nextPairs = exists ? pairs.map((p) => (p.id === pair.id ? pair : p)) : [...pairs, pair];
-    await saveFolderPairs(site.id, nextPairs);
+    if (!await saveFolderPairs(site.id, nextPairs)) return false;
     setExpandedPairs((prev) => new Set(prev).add(pair.id));
     // Auto-scan only this newly added/edited pair if connected (or locally if offline)
     await scanSite(site.id, false);
+    return true;
   };
 
   const handleDeletePair = async (pair: FolderPair) => {
@@ -161,17 +162,24 @@ export function HostOverview({ onJumpToSync }: Props) {
   const handleTogglePairEnabled = async (pair: FolderPair) => {
     const nextPairs = pairs.map((p) => (p.id === pair.id ? { ...p, enabled: !p.enabled } : p));
     await saveFolderPairs(site.id, nextPairs);
+    await scanSite(site.id, false);
   };
 
   const runSync = async (mode: SyncMode, pairIds?: string[], specificPaths?: string[]) => {
     if (!conn?.connected) {
       await connectSite(site.id);
     }
-    if (!scans[site.id] || scans[site.id].pairSummaries.length === 0) {
-      await scanSite(site.id, false, pairIds);
+    if (!useAppStore.getState().connections[site.id]?.connected) return;
+    const current = useAppStore.getState().scans[site.id];
+    if (!current?.remoteConnected || current.pairSummaries.some(p =>
+      p.enabled && (!pairIds || pairIds.includes(p.pairId)) && (!p.scanned || p.error))) {
+      await scanSite(site.id, true, pairIds);
+      pushToast('info', isFa ? 'نتیجه بررسی را پیش از انتقال ببینید.' : 'Review the refreshed scan before transferring.');
+      return;
     }
     const req = {
       siteId: site.id,
+      scannedAt: current.scannedAt,
       mode,
       policy: site.defaultConflictPolicy,
       pairIds,
@@ -202,33 +210,15 @@ export function HostOverview({ onJumpToSync }: Props) {
     }
   };
 
-  const transferSingleFile = async (item: SyncItem, direction: 'upload' | 'download') => {
-    if (!conn?.connected) await connectSite(site.id);
-    await window.remoAPI.queue.enqueue([
-      {
-        siteId: site.id,
-        pairId: item.pairId,
-        pairLabel: item.pairLabel,
-        direction,
-        relativePath: item.relativePath,
-      },
-    ]);
-    setDock(true, 'queue');
-    pushToast(
-      'success',
-      isFa
-        ? `${direction === 'upload' ? 'آپلود' : 'دریافت'} «${item.relativePath.split('/').pop()}» شروع شد.`
-        : `${direction === 'upload' ? 'Uploading' : 'Downloading'} ${item.relativePath.split('/').pop()}`,
-    );
-  };
-
   const transferBatch = async (items: SyncItem[], direction: 'upload' | 'download') => {
-    const filtered = direction === 'upload' ? items.filter((i) => !i.sensitive) : items;
+    const filtered = items.filter(i => direction === 'upload'
+      ? !i.sensitive && i.localSize !== undefined : i.remoteSize !== undefined);
     if (filtered.length === 0) {
       pushToast('info', isFa ? 'فایل مجازی برای انتقال وجود ندارد.' : 'No eligible files to transfer.');
       return;
     }
     if (!conn?.connected) await connectSite(site.id);
+    if (!useAppStore.getState().connections[site.id]?.connected) return;
     if (direction === 'upload' && site.environment === 'prod') {
       const pairIds = Array.from(new Set(filtered.map((i) => i.pairId).filter((v): v is string => Boolean(v))));
       requestProdGuard(
@@ -274,6 +264,7 @@ export function HostOverview({ onJumpToSync }: Props) {
 
   const handleMarkDeployed = async () => {
     if (!scan?.git.headCommit) return;
+    if (!confirm(isFa ? 'این نسخه به‌عنوان منتشرشده ثبت شود؟ فایلی منتقل نمی‌شود.' : 'Mark this commit as deployed without transferring files?')) return;
     await window.remoAPI.sync.markDeployed(site.id, scan.git.headCommit);
     await useAppStore.getState().refreshSites();
     await scanSite(site.id, false);
@@ -351,13 +342,13 @@ export function HostOverview({ onJumpToSync }: Props) {
             </div>
             <h2 className="text-lg font-bold">
               {isFa
-                ? 'اول انتخاب کن کدام پوشه‌ها با هم سینک شوند'
+                ? 'پوشه‌های همگام‌سازی را انتخاب کن'
                 : 'Choose which folders to sync first'}
             </h2>
             <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {isFa
-                ? 'برای اینکه کل هاست الکی اسکن نشود و نتیجه کاملاً واضح و سریع باشد، مشخص کن مثلاً کدام پوشه روی کامپیوتر شما باید با کدام پوشه روی هاست همگام شود. هر چندتا جفت پوشه که بخواهی می‌توانی اضافه کنی.'
-                : 'Instead of blindly scanning your entire server, map the exact local folder(s) you work on to their matching remote folder(s). Fast, crystal-clear, and bandwidth-friendly.'}
+                ? 'یک پوشه از کامپیوتر و پوشهٔ متناظر آن روی هاست را انتخاب کن. فقط همین مسیرها بررسی می‌شوند.'
+                : 'Pair a local folder with its destination on the host. Only paired folders will be scanned.'}
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <button
@@ -377,7 +368,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <PlugZap className="h-4 w-4 text-cyan-400" />
-                  {isFa ? 'اول وصل شو تا پوشه‌های هاست را ببینم' : 'Connect first to browse host'}
+                  {isFa ? 'اتصال و مشاهده پوشه‌های هاست' : 'Connect first to browse host'}
                 </button>
               )}
             </div>
@@ -389,6 +380,21 @@ export function HostOverview({ onJumpToSync }: Props) {
           </section>
         ) : (
           <>
+            {scan && (
+              <div className="metrics grid grid-cols-4 gap-3">
+                {([
+                  ['all', isFa ? 'کل تغییرات' : 'Changes', totalChanged],
+                  ['committed', isFa ? 'فایل‌های کامیت‌شده' : 'Committed files', scan.counts.committedUnsynced],
+                  ['conflict', isFa ? 'تداخل‌ها' : 'Conflicts', scan.counts.conflicts],
+                  ['sensitive', isFa ? 'محافظت‌شده' : 'Protected', scan.counts.sensitiveBlocked],
+                ] as const).map(([key, label, count]) =>
+                  <button key={key} onClick={() => onJumpToSync(key)}
+                    className="card-elevated flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs text-[var(--text-secondary)]">
+                    {label}<strong className="tabular-nums text-xl">{count}</strong>
+                  </button>
+                )}
+              </div>
+            )}
             {/* Simple Action Summary Strip */}
             <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-sidebar)' }}>
               <div className="flex flex-wrap items-center gap-2.5 text-xs">
@@ -397,7 +403,9 @@ export function HostOverview({ onJumpToSync }: Props) {
                     ? isFa
                       ? `${totalChanged} فایل نیاز به بررسی یا سینک دارد`
                       : `${totalChanged} file(s) need attention`
-                    : scan
+                    : scan?.pairSummaries.some(p => p.enabled && (p.error || !p.scanned))
+                      ? isFa ? 'بررسی ناقص است' : 'Scan incomplete'
+                    : scan?.remoteConnected && pairs.some(p => p.enabled)
                       ? isFa
                         ? 'همه پوشه‌های اسکن‌شده همگام هستند'
                         : 'All scanned folders are in sync'
@@ -455,11 +463,11 @@ export function HostOverview({ onJumpToSync }: Props) {
                 </button>
                 {totalChanged > 0 && (
                   <button
-                    onClick={() => void runSync('push')}
+                    onClick={() => onJumpToSync('all', 'push')}
                     className="flex h-8 items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-400"
                   >
                     <ArrowUpFromLine className="h-3.5 w-3.5" />
-                    {isFa ? 'سینک همه تغییرات' : 'Sync All Changes'}
+                    {isFa ? 'بررسی تغییرات' : 'Review changes'}
                   </button>
                 )}
               </div>
@@ -525,7 +533,7 @@ export function HostOverview({ onJumpToSync }: Props) {
                   onRunSync={(mode, pairIds, specificPaths) =>
                     void runSync(mode, pairIds, specificPaths)
                   }
-                  onTransferSingleFile={(item, dir) => void transferSingleFile(item, dir)}
+                  onTransferSingleFile={(item, dir) => void transferBatch([item], dir)}
                   onTransferBatch={(items, dir) => void transferBatch(items, dir)}
                   onOpenDiff={(relativePath, pairId) =>
                     void openDiff(site.id, relativePath, conn?.connected ? 'remote' : 'git', pairId)

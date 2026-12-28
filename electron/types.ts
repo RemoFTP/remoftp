@@ -213,6 +213,8 @@ export interface SyncScanResult {
 }
 
 export interface SyncPlanRequest {
+  scannedAt?: string;
+  confirmDeletes?: boolean;
   siteId: string;
   mode: SyncMode;
   policy: ConflictPolicy;
@@ -232,6 +234,8 @@ export interface SyncPlanItem {
   status: SyncItemStatus;
   localSize?: number;
   remoteSize?: number;
+  remoteMtime?: number;
+  localMtime?: number;
   reason: string;
   sensitive?: boolean;
   targetName?: string;
@@ -275,6 +279,7 @@ export interface TransferJob {
 }
 
 export interface TransferTelemetry {
+  paused?: boolean;
   activeSpeedBps: number;
   speedHistory: number[];
   queuedCount: number;

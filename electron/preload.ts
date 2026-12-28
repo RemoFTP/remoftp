@@ -94,7 +94,8 @@ const api = {
         relativePath: string;
         targetRelativePath?: string;
       }>,
-    ) => ipcRenderer.invoke('queue:enqueue', items) as Promise<TransferJob[]>,
+      confirmProd = false,
+    ) => ipcRenderer.invoke('queue:enqueue', items, confirmProd) as Promise<TransferJob[]>,
     pause: () => ipcRenderer.invoke('queue:pause') as Promise<boolean>,
     resume: () => ipcRenderer.invoke('queue:resume') as Promise<boolean>,
     cancel: (jobId: string) => ipcRenderer.invoke('queue:cancel', jobId) as Promise<boolean>,

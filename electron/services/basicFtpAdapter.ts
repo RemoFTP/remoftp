@@ -33,15 +33,6 @@ export class BasicFtpAdapter implements IRemoteClient {
 
   async connect(site: SiteConfig, creds: RemoteCredentials): Promise<RemoteConnectResult> {
     this.site = site;
-    const client = new ftp.Client(20000);
-    client.ftp.verbose = false;
-    client.ftp.encoding = site.encoding === 'latin1' ? 'latin1' : 'utf8';
-    client.ftp.log = (msg) => {
-      const cleaned = redactSensitiveText(msg);
-      const dir = cleaned.startsWith('>') ? 'cmd' : cleaned.startsWith('<') ? 'res' : 'info';
-      this.emit(dir, cleaned);
-    };
-
     const isSecure = site.protocol === 'ftps-explicit' || site.protocol === 'ftps-implicit';
     if (/[\r\n\0]/.test(site.username || '') || /[\r\n\0]/.test(creds.password ?? '')) {
       throw new Error('FTP/FTPS credentials cannot contain control characters (CR/LF/NUL).');
@@ -49,166 +40,63 @@ export class BasicFtpAdapter implements IRemoteClient {
     const secureMode: boolean | 'implicit' =
       site.protocol === 'ftps-implicit' ? 'implicit' : site.protocol === 'ftps-explicit' ? true : false;
 
-    let pinnedVerified = false;
-    let tlsProtocol: string | undefined;
+    const open = async (rejectUnauthorized: boolean): Promise<RemoteConnectResult> => {
+      const client = new ftp.Client(20000);
+      client.ftp.verbose = false;
+      client.ftp.encoding = site.encoding === 'latin1' ? 'latin1' : 'utf8';
+      client.ftp.log = (msg) => {
+        const cleaned = redactSensitiveText(msg);
+        const dir = cleaned.startsWith('>') ? 'cmd' : cleaned.startsWith('<') ? 'res' : 'info';
+        this.emit(dir, cleaned);
+      };
 
-    const tlsOptions: tls.ConnectionOptions = {
-      servername: site.host,
-      minVersion: 'TLSv1.2',
-      rejectUnauthorized: true,
-    };
-
-    try {
-      const res = await client.access({
-        host: site.host,
-        port: site.port,
-        user: site.username || 'anonymous',
-        password: creds.password ?? '',
-        secure: secureMode,
-        secureOptions: isSecure ? tlsOptions : undefined,
-      });
-      this.client = client;
-      this.connected = true;
-
-      // Capture TLS session info if available
-      const sock = client.ftp.socket as tls.TLSSocket | undefined;
-      if (isSecure && sock && typeof sock.getProtocol === 'function') {
-        tlsProtocol = sock.getProtocol() ?? undefined;
-        const cert = sock.getPeerCertificate();
-        if (cert && cert.raw) {
-          const fp = computeSha256Fingerprint(cert.raw);
-          pinnedVerified = true;
-          const accepted = await this.trustStore.verifyOrPrompt({
-            protocol: 'ftps',
-            host: site.host,
-            port: site.port,
-            fingerprint: fp,
-            subject: cnToString(cert.subject?.CN),
-            issuer: cnToString(cert.issuer?.CN),
-            validTo: cert.valid_to,
-          });
-          if (!accepted) {
-            client.close();
-            this.client = null;
-            this.connected = false;
-            throw new Error('TLS certificate rejected by user (fingerprint mismatch or untrusted).');
-          }
-        }
-      }
-
-      let clockOffsetSeconds = site.clockOffsetSeconds ?? 0;
-      if (site.autoDetectClockOffset) {
-        clockOffsetSeconds = await this.detectClockOffset(site.remoteRoot).catch(() => clockOffsetSeconds);
-      }
-      return { banner: res.message, tlsProtocol, clockOffsetSeconds };
-    } catch (err) {
-      client.close();
-      const message = err instanceof Error ? err.message : String(err);
-
-      // Handle self-signed / untrusted cert via interactive TOFU pinning prompt when allowed
-      const isCertErr =
-        isSecure &&
-        !pinnedVerified &&
-        /(self[- ]signed|unable to verify|cert|UNABLE_TO_GET_ISSUER|DEPTH_ZERO_SELF_SIGNED|ERR_TLS)/i.test(message);
-
-      if (isCertErr) {
-        const probeResult = await this.probeAndVerifyCert(site, secureMode);
-        if (probeResult.accepted) {
-          const retryClient = new ftp.Client(20000);
-          retryClient.ftp.encoding = site.encoding === 'latin1' ? 'latin1' : 'utf8';
-          retryClient.ftp.log = (msg) => {
-            const cleaned = redactSensitiveText(msg);
-            const dir = cleaned.startsWith('>') ? 'cmd' : cleaned.startsWith('<') ? 'res' : 'info';
-            this.emit(dir, cleaned);
-          };
-          const res2 = await retryClient.access({
-            host: site.host,
-            port: site.port,
-            user: site.username || 'anonymous',
-            password: creds.password ?? '',
-            secure: secureMode,
-            secureOptions: {
-              servername: site.host,
-              minVersion: 'TLSv1.2',
-              rejectUnauthorized: false,
-              checkServerIdentity: () => undefined,
-            },
-          });
+      let negotiating = true;
+      try {
+        const tlsOptions: tls.ConnectionOptions = {
+          host: site.host, servername: site.host, minVersion: 'TLSv1.2', rejectUnauthorized,
+        };
+        const res = secureMode === 'implicit'
+          ? await client.connectImplicitTLS(site.host, site.port, tlsOptions)
+          : await client.connect(site.host, site.port);
+        if (secureMode === true) await client.useTLS(tlsOptions);
+        negotiating = false;
+        let tlsProtocol: string | undefined;
+        if (isSecure) {
+          // Capture TLS session info if available
           // Re-verify fingerprint on actual connected socket (prevents TOCTOU MITM!)
-          const actualSock = retryClient.ftp.socket as tls.TLSSocket | undefined;
-          const actualCert = actualSock?.getPeerCertificate?.();
-          if (!actualCert?.raw || computeSha256Fingerprint(actualCert.raw) !== probeResult.fingerprint) {
-            retryClient.close();
-            throw new Error('TLS certificate fingerprint changed during connection — aborted for security.');
-          }
-          this.client = retryClient;
-          this.connected = true;
-          let clockOffsetSeconds = site.clockOffsetSeconds ?? 0;
-          if (site.autoDetectClockOffset) {
-            clockOffsetSeconds = await this.detectClockOffset(site.remoteRoot).catch(() => clockOffsetSeconds);
-          }
-          return {
-            banner: res2.message,
-            tlsProtocol: actualSock?.getProtocol?.() ?? undefined,
-            clockOffsetSeconds,
-          };
+          const socket = client.ftp.socket as tls.TLSSocket;
+          const cert = socket.getPeerCertificate();
+          if (!cert?.raw) throw new Error('Missing FTPS certificate');
+          tlsProtocol = socket.getProtocol() ?? undefined;
+          const accepted = await this.trustStore.verifyOrPrompt({
+            protocol: 'ftps', host: site.host, port: site.port,
+            fingerprint: computeSha256Fingerprint(cert.raw),
+            subject: cnToString(cert.subject?.CN), issuer: cnToString(cert.issuer?.CN), validTo: cert.valid_to,
+          });
+          if (!accepted) throw new Error('TLS certificate rejected by user.');
         }
-        throw new Error('TLS certificate was rejected by user.');
+        if (site.encoding === 'utf8') await client.sendIgnoringError('OPTS UTF8 ON');
+        await client.login(site.username || 'anonymous', creds.password ?? '');
+        await client.useDefaultSettings();
+        this.client = client;
+        this.connected = true;
+        let clockOffsetSeconds = site.clockOffsetSeconds ?? 0;
+        if (site.autoDetectClockOffset) {
+          clockOffsetSeconds = await this.detectClockOffset(site.remoteRoot).catch(() => clockOffsetSeconds);
+        }
+        return { banner: res.message, tlsProtocol, clockOffsetSeconds };
+      } catch (err) {
+        client.close();
+        const message = err instanceof Error ? err.message : String(err);
+        // Handle self-signed / untrusted cert via interactive TOFU pinning prompt when allowed
+        if (isSecure && negotiating && rejectUnauthorized &&
+          /self[- ]signed|unable to verify|cert|UNABLE_TO_GET_ISSUER|DEPTH_ZERO_SELF_SIGNED/i.test(message)) {
+          return open(false);
+        }
+        throw new Error(redactSensitiveText(message));
       }
-
-      throw new Error(redactSensitiveText(message));
-    }
-  }
-
-  private async probeAndVerifyCert(
-    site: SiteConfig,
-    secureMode: boolean | 'implicit',
-  ): Promise<{ accepted: boolean; fingerprint: string }> {
-    const probe = new ftp.Client(12000);
-    let fingerprint = '';
-    let subject: string | undefined;
-    let issuer: string | undefined;
-    let validTo: string | undefined;
-    try {
-      await probe.access({
-        host: site.host,
-        port: site.port,
-        user: '__remoftp_probe__',
-        password: '',
-        secure: secureMode,
-        secureOptions: {
-          servername: site.host,
-          minVersion: 'TLSv1.2',
-          rejectUnauthorized: false,
-          checkServerIdentity: () => undefined,
-        },
-      });
-    } catch {
-      // Expected auth failure — we only need peer cert after TLS handshake
-    } finally {
-      const sock = probe.ftp.socket as tls.TLSSocket | undefined;
-      const cert = sock?.getPeerCertificate?.();
-      if (cert && cert.raw) {
-        fingerprint = computeSha256Fingerprint(cert.raw);
-        subject = cnToString(cert.subject?.CN);
-        issuer = cnToString(cert.issuer?.CN);
-        validTo = cert.valid_to;
-      }
-      probe.close();
-    }
-    if (!fingerprint) {
-      return { accepted: false, fingerprint: '' };
-    }
-    const accepted = await this.trustStore.verifyOrPrompt({
-      protocol: 'ftps',
-      host: site.host,
-      port: site.port,
-      fingerprint,
-      subject,
-      issuer,
-      validTo,
-    });
-    return { accepted, fingerprint };
+    };
+    return open(true);
   }
 
   private requireClient(): ftp.Client {
@@ -275,10 +163,10 @@ export class BasicFtpAdapter implements IRemoteClient {
     const results: RemoteEntry[] = [];
     const safeRoot = sanitizeRemotePath(remoteRoot);
     const walk = async (dir: string, depth: number) => {
-      if (depth > maxDepth || results.length >= maxEntries) return;
+      if (depth > maxDepth) throw new Error('Remote depth limit reached. Choose a smaller folder.');
       const entries = await this.list(dir);
       for (const entry of entries) {
-        if (results.length >= maxEntries) return;
+        if (results.length >= maxEntries) throw new Error('Remote scan limit reached. Choose a smaller folder.');
         results.push(entry);
         if (entry.type === 'dir') {
           if (entry.name === '.git' || entry.name === 'node_modules') continue;

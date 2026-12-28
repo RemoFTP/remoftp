@@ -10,6 +10,7 @@ import type { IRemoteClient, RemoteCredentials } from './ftpClient';
 import { SftpAdapter } from './sftpAdapter';
 
 export class PoolManager {
+  private readonly connecting = new Map<string, Promise<ConnectionStatus>>();
   private readonly clients = new Map<string, IRemoteClient>();
   private readonly statuses = new Map<string, ConnectionStatus>();
   private readonly siteLocks = new Map<string, Promise<void>>();
@@ -112,7 +113,15 @@ export class PoolManager {
     return undefined;
   }
 
-  async connect(siteId: string): Promise<ConnectionStatus> {
+  connect(siteId: string): Promise<ConnectionStatus> {
+    const current = this.connecting.get(siteId);
+    if (current) return current;
+    const pending = this.openConnection(siteId).finally(() => this.connecting.delete(siteId));
+    this.connecting.set(siteId, pending);
+    return pending;
+  }
+
+  private async openConnection(siteId: string): Promise<ConnectionStatus> {
     const site = this.configStore.getSite(siteId);
     if (!site) throw new Error('Site not found');
 
@@ -121,7 +130,7 @@ export class PoolManager {
       return this.statuses.get(siteId)!;
     }
 
-    await this.disconnect(siteId);
+    await this.closeClient(siteId);
     const adapter = this.createAdapter(site);
     const creds = this.getCredentials(site);
 
@@ -198,6 +207,11 @@ export class PoolManager {
   }
 
   async disconnect(siteId: string): Promise<void> {
+    await this.connecting.get(siteId)?.catch(() => undefined);
+    await this.closeClient(siteId);
+  }
+
+  private async closeClient(siteId: string): Promise<void> {
     const client = this.clients.get(siteId);
     if (client) {
       await client.disconnect();

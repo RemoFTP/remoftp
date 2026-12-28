@@ -113,11 +113,15 @@ export function SiteModal() {
       };
       if (!payload.password) delete payload.password;
       if (!payload.passphrase) delete payload.passphrase;
+      if (editingSite && (editingSite.host !== payload.host || editingSite.port !== payload.port ||
+          editingSite.protocol !== payload.protocol || editingSite.username !== payload.username) &&
+          ((editingSite.hasPassword && !payload.password) || (editingSite.hasPassphrase && !payload.passphrase)) &&
+          !confirm(prefs.language === 'fa' ? 'مقصد اتصال تغییر کرده. رمزهای قبلی حذف شوند؟' : 'Connection target changed. Remove previous credentials?')) return;
       const saved = await window.remoAPI.sites.save(payload);
       await refreshSites();
       setActiveSite(saved.id);
-      void scanSite(saved.id, false);
-      pushToast('success', `${saved.name} saved securely.`);
+      if (editingSite) void scanSite(saved.id, false);
+      pushToast('success', prefs.language === 'fa' ? `${saved.name} ذخیره شد.` : `${saved.name} saved.`);
       closeSiteModal();
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : String(err));
@@ -129,9 +133,13 @@ export function SiteModal() {
   const handleDelete = async () => {
     if (!editingSite) return;
     if (!confirm(`${t.siteModal.deleteHost}: ${editingSite.name}?`)) return;
-    await window.remoAPI.sites.delete(editingSite.id);
-    await refreshSites();
-    closeSiteModal();
+    try {
+      await window.remoAPI.sites.delete(editingSite.id);
+      await refreshSites();
+      closeSiteModal();
+    } catch (error) {
+      pushToast('error', String(error));
+    }
   };
 
   return (

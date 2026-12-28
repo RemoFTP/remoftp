@@ -69,7 +69,7 @@ export function ActivityDock() {
           ).map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setDock(true, tab.id)}
+              onClick={() => setDock(!(dockOpen && dockTab === tab.id), tab.id)}
               className={`flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
                 dockOpen && dockTab === tab.id
                   ? 'bg-indigo-600 text-white shadow-sm'
@@ -84,7 +84,9 @@ export function ActivityDock() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="hidden items-center gap-2 sm:flex">
+          {telemetry.paused && <button className="text-amber-600 dark:text-amber-300" onClick={() => void window.remoAPI.queue.resume()}>{t.dock.resume}</button>}
+          {telemetry.failedCount > 0 && <button className="text-rose-600 dark:text-rose-300" onClick={() => setDock(true, 'history')}>{telemetry.failedCount} {prefs.language === 'fa' ? 'ناموفق' : 'failed'}</button>}
+          <div className="hidden items-center gap-2 xl:flex">
             <SpeedSparkline values={telemetry.speedHistory} />
             <span className="font-mono-code text-[10px] text-cyan-400">
               {formatSpeed(telemetry.activeSpeedBps)}
@@ -106,13 +108,13 @@ export function ActivityDock() {
           {dockTab === 'queue' && (
             <div className="flex h-full flex-col">
               <div className="flex items-center justify-end gap-2 border-b px-3 py-1 text-[10px]" style={{ borderColor: 'var(--border-subtle)' }}>
-                <button onClick={() => void window.remoAPI.queue.pause()} className="flex items-center gap-1 hover:text-amber-300">
+                <button hidden={telemetry.paused} onClick={() => void window.remoAPI.queue.pause()} className="flex items-center gap-1 hover:text-amber-300">
                   <Pause className="h-3 w-3" /> {t.dock.pause}
                 </button>
-                <button onClick={() => void window.remoAPI.queue.resume()} className="flex items-center gap-1 hover:text-emerald-300">
+                <button hidden={!telemetry.paused} onClick={() => void window.remoAPI.queue.resume()} className="flex items-center gap-1 hover:text-emerald-300">
                   <Play className="h-3 w-3" /> {t.dock.resume}
                 </button>
-                <button onClick={() => void window.remoAPI.queue.retry()} className="flex items-center gap-1 hover:text-indigo-300">
+                <button disabled={!telemetry.failedCount} onClick={() => void window.remoAPI.queue.retry()} className="flex items-center gap-1 hover:text-indigo-300">
                   <RotateCcw className="h-3 w-3" /> {t.dock.retry}
                 </button>
               </div>
@@ -145,7 +147,7 @@ export function ActivityDock() {
                         <span className="font-mono-code w-20 text-right text-[10px]" style={{ color: 'var(--text-muted)' }}>
                           {job.status === 'running' ? formatSpeed(job.speedBps) : describeTransferStatus(job.status, prefs.language)}
                         </span>
-                        <button onClick={() => void window.remoAPI.queue.cancel(job.id)} className="opacity-60 hover:opacity-100">
+                        <button hidden={job.status === "running"} title={t.sync.cancel} onClick={() => void window.remoAPI.queue.cancel(job.id)} className="opacity-60 hover:opacity-100">
                           <X className="h-3 w-3" />
                         </button>
                       </div>

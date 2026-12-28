@@ -7,7 +7,7 @@ interface Props {
   site: SiteConfig;
   initialPair?: FolderPair | null;
   onClose: () => void;
-  onSave: (pair: FolderPair) => Promise<void>;
+  onSave: (pair: FolderPair) => Promise<boolean>;
 }
 
 export function FolderPairModal({ site, initialPair, onClose, onSave }: Props) {
@@ -70,8 +70,7 @@ export function FolderPairModal({ site, initialPair, onClose, onSave }: Props) {
         enabled: initialPair?.enabled ?? true,
         lastSyncedAt: initialPair?.lastSyncedAt,
       };
-      await onSave(pair);
-      onClose();
+      if (await onSave(pair)) onClose();
     } finally {
       setSaving(false);
     }

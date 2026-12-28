@@ -32,10 +32,11 @@ export function App() {
     init,
   } = useAppStore();
 
-  const [syncJump, setSyncJump] = useState<{ filter?: string; mode?: SyncMode; nonce: number }>({ nonce: 0 });
+  const [startupError, setStartupError] = useState('');
+  const [syncJump, setSyncJump] = useState<{ siteId?: string; filter?: string; mode?: SyncMode; nonce: number }>({ nonce: 0 });
 
   useEffect(() => {
-    void init();
+    void init().catch(error => setStartupError(String(error)));
   }, [init]);
 
   // Idle Auto-Lock timer (active only when Master Passphrase Lock is enabled & configured > 0m)
@@ -65,6 +66,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('.fixed.inset-0, dialog[open]') || securityStatus?.isLocked) return;
       if (!e.altKey || e.ctrlKey || e.metaKey || !activeSiteId) return;
       if (e.key === '1') {
         e.preventDefault();
@@ -79,8 +81,12 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSiteId, setActiveTab]);
+  }, [activeSiteId, setActiveTab, securityStatus?.isLocked]);
 
+  if (startupError) return <div role="alert" className="grid h-screen place-content-center gap-4 text-center">
+    <p className="selectable">{startupError}</p>
+    <button className="rounded-lg bg-indigo-600 p-2 text-white" onClick={() => location.reload()}>تلاش دوباره / Retry</button>
+  </div>;
   if (!initialized) {
     return <div className="app-surface-bg h-screen w-screen" />;
   }
@@ -115,7 +121,7 @@ export function App() {
     },
     {
       id: 'sync' as const,
-      label: isFa ? 'سینک پیشرفته و گیت' : 'Sync & Git',
+      label: isFa ? 'همگام‌سازی و گیت' : 'Sync & Git',
       hint: 'Alt+2',
       icon: FolderGit2,
       badge: changedCount > 0 ? String(changedCount) : undefined,
@@ -123,7 +129,7 @@ export function App() {
     },
     {
       id: 'explorer' as const,
-      label: isFa ? 'فایل‌منیجر دوطرفه' : 'Dual Explorer',
+      label: isFa ? 'مدیریت فایل' : 'Dual Explorer',
       hint: 'Alt+3',
       icon: FolderSync,
       badge: undefined,
@@ -136,13 +142,13 @@ export function App() {
       <TitleBar />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar />
+        {sites.length > 0 && <Sidebar />}
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* Prominent segmented top navigation tabs */}
           {activeSiteId && (
             <nav
-              className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-2.5 shadow-sm"
+              className="workspace-nav flex shrink-0 items-center justify-between border-b px-5"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
             >
               <div
@@ -196,18 +202,18 @@ export function App() {
                   {activeConnected ? t.titlebar.connected : t.titlebar.disconnected}
                 </span>
                 <span className="text-[11px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
-                  {t.motto}
+                  {activeSite?.protocol.toUpperCase()}
                 </span>
               </div>
             </nav>
           )}
 
           {/* Active workspace view */}
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <div key={activeSiteId} className="min-h-0 flex-1 overflow-hidden">
             {activeTab === 'overview' && (
               <HostOverview
                 onJumpToSync={(filter, mode) => {
-                  setSyncJump({ filter, mode, nonce: Date.now() });
+                  setSyncJump({ siteId: activeSiteId ?? undefined, filter, mode, nonce: Date.now() });
                   setActiveTab('sync');
                 }}
               />
@@ -215,14 +221,14 @@ export function App() {
             {activeTab === 'sync' && (
               <SyncCenter
                 key={syncJump.nonce}
-                initialFilter={syncJump.filter ?? 'all'}
-                initialMode={syncJump.mode}
+                initialFilter={syncJump.siteId === activeSiteId ? syncJump.filter : 'all'}
+                initialMode={syncJump.siteId === activeSiteId ? syncJump.mode : undefined}
               />
             )}
             {activeTab === 'explorer' && <DualExplorer />}
           </div>
 
-          <ActivityDock />
+          {activeSite && <ActivityDock />}
         </main>
       </div>
 

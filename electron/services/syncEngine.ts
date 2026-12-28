@@ -33,15 +33,10 @@ export function walkLocalProject(localRoot: string, matcher: IgnoreMatcher, maxF
   if (!localRoot || !fs.existsSync(localRoot)) return results;
 
   const walk = (dir: string) => {
-    if (results.length >= maxFiles) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    if (results.length >= maxFiles) throw new Error('Local scan limit reached. Choose a smaller folder.');
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (results.length >= maxFiles) return;
+      if (results.length >= maxFiles) throw new Error('Local scan limit reached. Choose a smaller folder.');
       const fullPath = path.join(dir, entry.name);
       const rel = path.relative(localRoot, fullPath).replace(/\\/g, '/');
       if (matcher.isIgnored(rel)) continue;
@@ -57,7 +52,8 @@ export function walkLocalProject(localRoot: string, matcher: IgnoreMatcher, maxF
             sensitive: matcher.isSensitive(rel),
           });
         } catch {
-          // Skip unreadable files
+          // Skip unreadable files only by aborting the scan, never infer deletion.
+          throw new Error(`Cannot read ${rel}`);
         }
       }
     }
@@ -114,11 +110,11 @@ export function resolveDuplicateAction(
   }
 }
 
-export function buildAutoRenamedPath(relativePath: string): string {
+export function buildAutoRenamedPath(relativePath: string, timestamp = new Date().toISOString()): string {
   const dir = path.posix.dirname(relativePath);
   const ext = path.posix.extname(relativePath);
   const base = path.posix.basename(relativePath, ext);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const stamp = timestamp.replace(/[:.]/g, '-').slice(0, 19);
   const name = `${base}.copy-${stamp}${ext}`;
   return dir === '.' ? name : `${dir}/${name}`;
 }
@@ -186,7 +182,7 @@ export function computeSyncComparison(params: {
           status = 'local-modified';
           recommendedAction = 'upload';
           reason = gitState === 'staged' ? 'Staged locally' : 'Modified locally (uncommitted)';
-        } else if (base && (base.size !== local.size || local.mtime > base.localMtime + MTIME_TOLERANCE_MS)) {
+        } else if (base && (base.size !== local.size || Math.abs(local.mtime - base.localMtime) > MTIME_TOLERANCE_MS)) {
           status = 'local-modified';
           recommendedAction = 'upload';
           reason = 'Changed since last sync';
@@ -225,16 +221,17 @@ export function computeSyncComparison(params: {
         }
       } else if (local && remote) {
         const localChangedVsBase = base
-          ? local.size !== base.size || local.mtime > base.localMtime + MTIME_TOLERANCE_MS
+          ? local.size !== base.size || Math.abs(local.mtime - base.localMtime) > MTIME_TOLERANCE_MS
           : false;
         const remoteChangedVsBase = base
-          ? remote.size !== base.size || remote.mtime > base.remoteMtime + MTIME_TOLERANCE_MS
+          ? remote.size !== base.size || Math.abs(remote.mtime + clockOffsetMs - base.remoteMtime) > MTIME_TOLERANCE_MS
           : false;
         const differs =
           local.size !== remote.size ||
           Math.abs(local.mtime - remote.mtime) > MTIME_TOLERANCE_MS;
 
-        if (base && localChangedVsBase && remoteChangedVsBase && local.size !== remote.size) {
+        if (base && !localChangedVsBase && !remoteChangedVsBase && gitState !== 'committed-unsynced') continue;
+        if (base && localChangedVsBase && remoteChangedVsBase) {
           status = 'conflict';
           recommendedAction = 'ask';
           reason = 'Modified both locally and on host';
@@ -255,7 +252,7 @@ export function computeSyncComparison(params: {
           } else {
             continue; // Fully synced
           }
-        } else if (local.mtime > remote.mtime + MTIME_TOLERANCE_MS || localChangedVsBase) {
+        } else if ((!base && local.mtime > remote.mtime + MTIME_TOLERANCE_MS) || localChangedVsBase) {
           status = 'local-modified';
           recommendedAction = 'upload';
           reason = local.size !== remote.size ? 'Local changed (size & time)' : 'Local is newer than host';
@@ -376,8 +373,8 @@ export function buildSyncPlan(
   policy: ConflictPolicy,
   opts: { pairIds?: string[]; selectedPaths?: string[]; dryRun?: boolean; includeSensitive?: boolean } = {},
 ): SyncPlanResult {
-  const pairSet = opts.pairIds && opts.pairIds.length > 0 ? new Set(opts.pairIds) : null;
-  const selectedSet = opts.selectedPaths && opts.selectedPaths.length > 0 ? new Set(opts.selectedPaths) : null;
+  const pairSet = opts.pairIds ? new Set(opts.pairIds) : null;
+  const selectedSet = opts.selectedPaths ? new Set(opts.selectedPaths) : null;
   const planItems: SyncPlanItem[] = [];
   const stats: SyncPlanResult['stats'] = {
     uploads: 0,
@@ -388,10 +385,12 @@ export function buildSyncPlan(
     conflicts: 0,
   };
 
+  const blocked = new Set(scan.pairSummaries?.filter(p => !p.enabled || !p.scanned || !p.localExists || p.error).map(p => p.pairId));
   for (const item of scan.items) {
+    if (item.pairId && blocked.has(item.pairId)) continue;
     if (pairSet && (!item.pairId || !pairSet.has(item.pairId))) continue;
     const itemKey = item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath;
-    if (selectedSet && !selectedSet.has(itemKey) && !selectedSet.has(item.relativePath)) continue;
+    if (selectedSet && !selectedSet.has(itemKey)) continue;
 
     let action: SyncAction = 'skip';
     let reason = item.reason;
@@ -418,9 +417,9 @@ export function buildSyncPlan(
         continue;
       }
     } else if (mode === 'push') {
-      if (item.status === 'local-new' || item.status === 'committed-unsynced') {
+      if (item.status === 'local-new' || (item.status === 'committed-unsynced' && item.remoteSize === undefined)) {
         action = 'upload';
-      } else if (item.status === 'local-modified' || item.status === 'conflict' || item.status === 'remote-modified') {
+      } else if (item.status === 'committed-unsynced' || item.status === 'local-modified' || item.status === 'conflict' || item.status === 'remote-modified') {
         if (item.localSize !== undefined && item.remoteSize !== undefined) {
           const dup = resolveDuplicateAction(
             'upload',
@@ -490,7 +489,7 @@ export function buildSyncPlan(
     if (
       item.sensitive &&
       !opts.includeSensitive &&
-      (action === 'upload' || action === 'rename-upload')
+      (action === 'upload' || action === 'rename-upload' || action === 'delete-remote')
     ) {
       action = 'skip';
       reason = 'Blocked by Sensitive File Shield';
@@ -498,7 +497,7 @@ export function buildSyncPlan(
     }
 
     if (action === 'rename-upload') {
-      targetName = buildAutoRenamedPath(item.relativePath);
+      targetName = buildAutoRenamedPath(item.relativePath, scan.scannedAt);
       stats.renames++;
     } else if (action === 'upload') stats.uploads++;
     else if (action === 'download') stats.downloads++;
@@ -514,6 +513,8 @@ export function buildSyncPlan(
       status: item.status,
       localSize: item.localSize,
       remoteSize: item.remoteSize,
+      localMtime: item.localMtime,
+      remoteMtime: item.remoteMtime,
       reason,
       sensitive: item.sensitive,
       targetName,
@@ -580,8 +581,8 @@ export async function runPairsScan(params: {
     };
   }
 
-  const filterSet = pairIds && pairIds.length > 0 ? new Set(pairIds) : null;
-  const targetPairs = allPairs.filter((p) => (filterSet ? filterSet.has(p.id) : p.enabled));
+  const filterSet = pairIds ? new Set(pairIds) : null;
+  const targetPairs = allPairs.filter((p) => p.enabled && (!filterSet || filterSet.has(p.id)));
 
   const mergedItems: SyncItem[] = [];
   const pairSummaries: PairScanSummary[] = [];
@@ -600,7 +601,7 @@ export async function runPairsScan(params: {
     const shouldScan = targetPairs.some((t) => t.id === pair.id);
     const localExists = Boolean(pair.localPath && fs.existsSync(pair.localPath));
 
-    if (!shouldScan) {
+    if (!shouldScan || !localExists) {
       pairSummaries.push({
         pairId: pair.id,
         label: pair.label,
@@ -608,6 +609,7 @@ export async function runPairsScan(params: {
         remotePath: pair.remotePath,
         enabled: pair.enabled,
         scanned: false,
+        error: shouldScan ? 'Local folder not found' : undefined,
         localExists,
         totalChanged: 0,
         committedUnsynced: 0,
@@ -642,12 +644,8 @@ export async function runPairsScan(params: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         // Missing remote folder is fine (will be created on first upload!)
-        if (/not found|no such file|550|does not exist/i.test(msg)) {
-          remoteEntries = [];
-          pairRemoteConnected = true;
-        } else {
-          pairError = msg;
-        }
+        // Recursive errors can also mean denied access or missing children.
+        pairError = msg || 'Remote scan failed';
       }
     }
 

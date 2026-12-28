@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   ChevronDown,
@@ -7,7 +7,6 @@ import {
   FileDiff,
   Folder,
   FolderPlus,
-  Play,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -57,6 +56,12 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
   const [includeSensitive, setIncludeSensitive] = useState(false);
   const [markDeployedAfter, setMarkDeployedAfter] = useState(mode === 'committed');
   const [dryRunPlan, setDryRunPlan] = useState<SyncPlanResult | null>(null);
+
+  useEffect(() => {
+    setDryRunPlan(null);
+    setSelected(new Set());
+    setIncludeSensitive(false);
+  }, [scan]);
 
   const itemKey = (item: SyncItem) =>
     item.pairId ? `${item.pairId}:${item.relativePath}` : item.relativePath;
@@ -192,27 +197,36 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
 
   const buildRequest = (dryRun: boolean) => ({
     siteId: site.id,
+    scannedAt: scan?.scannedAt,
+    confirmDeletes: Boolean(!dryRun && dryRunPlan?.stats.deletes),
     mode,
     policy,
-    selectedPaths: selected.size > 0 ? Array.from(selected) : undefined,
+    selectedPaths: selected.size > 0 ? Array.from(selected)
+      : filter !== 'all' || searchQuery.trim() ? filteredItems.map(itemKey) : undefined,
     dryRun,
     includeSensitive,
     updateDeployedCommit: markDeployedAfter && Boolean(scan?.git.headCommit),
   });
 
   const handlePreview = async () => {
+    if (!conn?.connected) {
+      await connectSite(site.id);
+      return;
+    }
+    if (!scan?.remoteConnected) {
+      await scanSite(site.id, true);
+      return;
+    }
     try {
       const plan = await window.remoAPI.sync.plan(buildRequest(true));
-      setDryRunPlan(plan);
+      if (useAppStore.getState().scans[site.id] === scan) setDryRunPlan(plan);
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleExecute = async () => {
-    if (!conn?.connected) {
-      await connectSite(site.id);
-    }
+    if (!dryRunPlan || !conn?.connected || scanningSites[site.id]) return;
     const req = buildRequest(false);
     setDryRunPlan(null);
     if (site.environment === 'prod' && mode !== 'pull') {
@@ -318,25 +332,19 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
               {t.overview.rescan}
             </button>
             <button
+              disabled={scanningSites[site.id]}
               onClick={() => void handlePreview()}
-              className="flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-white/5"
-              style={{ borderColor: 'var(--border-subtle)' }}
+              className="flex h-9 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white"
             >
-              <Eye className="h-3.5 w-3.5 text-cyan-400" />
-              {t.sync.previewPlan}
-            </button>
-            <button
-              onClick={() => void handleExecute()}
-              className="flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 px-4 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:opacity-95"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {selected.size > 0 ? `${t.sync.executeSelected} (${selected.size})` : t.sync.executeAll}
+              <Eye className="h-4 w-4" />
+              {!conn?.connected ? (isFa ? 'اتصال و بررسی' : 'Connect & scan') : t.sync.previewPlan}
+              {selected.size > 0 && ` (${selected.size})`}
             </button>
           </div>
         </div>
         {modeHint(mode) && (
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            💡 {modeHint(mode)}
+            {modeHint(mode)}
           </p>
         )}
       </div>
@@ -405,7 +413,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
 
       {/* Options row */}
       <div className="flex flex-wrap items-center gap-4 px-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-        {scan?.git.isRepo && scan.git.headCommit && (
+        {mode === 'committed' && !selected.size && filter === 'all' && !searchQuery.trim() && site.folderPairs.length === 1 && scan?.git.isRepo && scan.git.headCommit && (
           <label className="flex cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
@@ -416,7 +424,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
             <span>{t.sync.markDeployedAfter}</span>
           </label>
         )}
-        <label className="flex cursor-pointer items-center gap-1.5 text-amber-400/90">
+        <label className="flex cursor-pointer items-center gap-1.5 text-amber-800 dark:text-amber-300">
           <input
             type="checkbox"
             checked={includeSensitive}
@@ -545,7 +553,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
               </button>
             </div>
 
-            <div className="grid grid-cols-5 gap-2 border-b p-4 text-center text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="grid grid-cols-6 gap-2 border-b p-4 text-center text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="rounded-lg bg-indigo-500/10 py-2 text-indigo-300">
                 <div className="tabular-nums text-lg font-bold">{dryRunPlan.stats.uploads}</div>
                 <div className="text-[10px]">{t.sync.uploads}</div>
@@ -561,6 +569,10 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
               <div className="rounded-lg bg-amber-500/10 py-2 text-amber-300">
                 <div className="tabular-nums text-lg font-bold">{dryRunPlan.stats.renames}</div>
                 <div className="text-[10px]">{t.sync.renames}</div>
+              </div>
+              <div className="rounded-lg bg-amber-500/10 py-2 text-amber-700 dark:text-amber-300">
+                <div className="tabular-nums text-lg font-bold">{dryRunPlan.stats.conflicts}</div>
+                <div>{isFa ? 'نیاز به تصمیم' : 'Unresolved'}</div>
               </div>
               <div className="rounded-lg bg-slate-500/10 py-2 text-slate-300">
                 <div className="tabular-nums text-lg font-bold">{dryRunPlan.stats.skips}</div>
@@ -578,6 +590,7 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
                   <span className="font-mono-code truncate">
                     {item.pairLabel ? `[${item.pairLabel}] ` : ''}
                     {item.relativePath}
+                    {item.targetName && <span className="block truncate text-[var(--accent)]" title={item.targetName}>{item.targetName}</span>}
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
@@ -600,10 +613,11 @@ export function SyncCenter({ initialFilter = 'all', initialMode }: Props) {
                 {t.sync.cancel}
               </button>
               <button
+                disabled={!conn?.connected || scanningSites[site.id] || !(dryRunPlan.stats.uploads + dryRunPlan.stats.downloads + dryRunPlan.stats.renames + dryRunPlan.stats.deletes)}
                 onClick={() => void handleExecute()}
                 className="rounded-lg bg-indigo-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400"
               >
-                {t.sync.confirmExecute}
+                 {dryRunPlan.stats.deletes ? (isFa ? `تأیید انتقال و حذف ${dryRunPlan.stats.deletes} فایل` : `Transfer and delete ${dryRunPlan.stats.deletes} files`) : t.sync.confirmExecute}
               </button>
             </div>
           </div>
