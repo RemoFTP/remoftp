@@ -90,7 +90,7 @@ Get-FileHash .\RemoFTP-1.1.0-setup-x64.exe -Algorithm SHA256
 
 - **وب‌سایت رسمی:** [remoftp.github.io](https://remoftp.github.io/)
 - **معرفی در RemoTeam:** [remoteam.ir/remoftp.html](https://remoteam.ir/remoftp.html)
-- **معرفی در وب‌سایت سازنده:** [nimaebrahimi.ir/projects/remoftp.html](https://nimaebrahimi.ir/projects/remoftp.html)
+- **وب‌سایت سازنده:** [نیما ابراهیمی](https://nimaebrahimi.ir/)
 - **سیاست امنیتی:** [SECURITY.md](SECURITY.md) · **لایسنس:** [MIT](LICENSE)
 
 </div>

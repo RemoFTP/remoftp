@@ -128,7 +128,7 @@ Get-FileHash .\RemoFTP-1.1.0-setup-x64.exe -Algorithm SHA256
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **License:** [MIT License](LICENSE)
-- **Ecosystem:** [RemoTeam](https://remoteam.ir/remoftp.html) · [Nima Ebrahimi](https://nimaebrahimi.ir/projects/remoftp.html)
+- **Ecosystem:** [RemoTeam](https://remoteam.ir/remoftp.html) · [Nima Ebrahimi](https://nimaebrahimi.ir/en/)
 
 ---
 
